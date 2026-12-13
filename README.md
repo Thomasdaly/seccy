@@ -1,18 +1,47 @@
-# Harness
+# Seccy
 
-Authorized authorization-testing harness. Infra runs on the 2060 (WSL2); orchestrator on the M1.
-See the [stack guide](docs/harness-stack-guide.md) for the design and safety principles. Never commit `.env`.
+Seccy is an authorization-testing harness for a private lab. The M1 runs the
+Python orchestrator. The 2060 hosts the dashboard and supporting services in WSL2.
+The runner currently supports the VAmPI twins. A lab result or a dashboard
+finding alone cannot establish eligibility for a bounty.
+
+## Progress
+
+The [Offline safety runs on main](https://github.com/Thomasdaly/seccy/actions/workflows/offline-safety.yml?query=branch%3Amain)
+show test results by revision. Deployment observations below refer to
+`345e536` on 14 December 2026. See the
+[first-run checklist](docs/harness-stack-guide.md#9-first-run-checklist)
+for what each check proves and what remains open.
+
+- [x] [Offline safety](https://github.com/Thomasdaly/seccy/actions/runs/49109369312) passed, including simulated stops, scope denials and database role boundaries.
+- [x] The [dashboard](dashboard/README.md) retained health history across container replacement. Run details distinguish missing usage from measured zero cost.
+- [x] [Accessibility checks](docs/dashboard-frontend-audit.md#cross-browser-checks) covered 90 browser views, simulated touch and an Orca keyboard walkthrough.
+- [ ] Physical Android verification is deferred.
+- [ ] A separate, credential-isolated reproduction environment and a controlled lab baseline comparison remain unverified.
+- [x] The [engagement check](docs/engagement-readiness.md) validates the configured scope, rate and any required operator record before connecting. The CLI still supports only the two VAmPI lab endpoints.
+
+**Deployment note.** GitHub still defaults to `master`. Use `main` for this
+revision. On 14 December 2026 the 2060 checkout moved to `345e536`, matching
+the deployed dashboard, and its Compose file declares the
+[`dashboard_health` volume and database path](dashboard/README.md#config).
+
+## Repository map
 
 - `docker-compose.yml`, `litellm.config.yaml` — services on the 2060 (WSL2)
-- `orchestrator/` — uv project, agent loop on the M1 (see its README)
-- `lab/` — offline target range (VAmPI, crAPI) + authz ground truth for scoring (see its README)
-- `dashboard/` — read-only console (health, trends, flows, findings, lab eval, raw) at `http://<TAILNET_IP>:8080`
+- [Orchestrator](orchestrator/README.md) — Python 3.13 project, redacted artifacts and human review
+- [Lab](lab/README.md) — VAmPI twins, optional crAPI fixtures and scoring rules
+- [Dashboard](dashboard/README.md) — read-only console at `http://<TAILNET_IP>:8080`
 - `db/harness.sql` — findings schema (runs → verdicts, guardrail events) + the dashboard's read-only role
+- [Engagement readiness](docs/engagement-readiness.md) — operator attestations, refusal conditions and offline tests
+- [Stack guide](docs/harness-stack-guide.md) and [review kit](docs/codex-review-kit.md) — design, safety checks and review process
+
+Keep credentials, evidence and private program details outside version control.
 
 ## 2060 services setup (WSL2)
 
-Ports bind to the Tailscale IP only (`TAILNET_IP` in `.env`), so with WSL mirrored
-networking nothing is published on the LAN. Two one-off systemd tweaks (need sudo):
+The five published services use `TAILNET_IP` and fall back to loopback.
+The worker, ClickHouse, Redis and MinIO have no published host ports.
+The following systemd settings require administrator access.
 
 ```bash
 # Ollama: listen on the docker0 bridge so the LiteLLM container can reach it,

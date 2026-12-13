@@ -1,16 +1,24 @@
 # lab — offline target range
 
-Intentionally-vulnerable APIs the harness is **measured against**, not attacked
-in the wild. They give the eval harness (guide §8) known ground truth so every
-prompt/model/router change can be scored on **recall**, **false-positive rate**
-and **cost per confirmed bug** before the harness ever points at an authorized
-real target.
+The private lab provides known ground truth for measuring recall, false-positive
+counts and cost per confirmed bug. The [dashboard](../dashboard/README.md#orchestrator-contract)
+can classify records for both fixtures. The runner supports VAmPI only.
 
-> **Safety.** These apps are deliberately insecure. Everything here binds to
-> `TAILNET_IP` only — reachable on the tailnet, nowhere else. Runs on the 2060
-> (guide §4.1), beside Docker and the services; the M1 orchestrator reaches it
-> over Tailscale. Never bind to `0.0.0.0`/public, and never point the harness at
-> anything outside this lab without an authorized scope + the guardrails on.
+## Evaluation progress
+
+- [x] VAmPI and crAPI have checked-in ground truth. The VAmPI spec is vendored.
+- [x] [Offline tests](../orchestrator/tests/test_scoring.py) exercise deterministic
+  scoring. [Dashboard tests](../db/test_review_permissions.py) cover the review
+  queue and run totals using disposable PostgreSQL data.
+- [ ] A comparable, reviewed baseline with documented results is still missing.
+  See the [project checklist](../docs/harness-stack-guide.md#9-first-run-checklist).
+
+Lab results are practice data. They establish no claim against a third party.
+
+> **Safety.** These intentionally insecure applications belong on a private
+> network. VAmPI binds to `TAILNET_IP` with a loopback fallback. The lab has
+> its own Compose project. The service-stack port check did not cover the lab.
+> Never publish these applications on a public or wildcard interface.
 
 ## Targets
 
@@ -28,7 +36,8 @@ control for false positives that the others don't give.
 ## Run it (on the 2060)
 
 ```bash
-cd ~/harness && git pull
+cd ~/harness
+git status -sb   # verify the intended branch and revision before using this checkout
 
 # VAmPI — light, default. Vulnerable twin on :5061, secure control on :5062.
 docker compose -f lab/docker-compose.lab.yml --profile vampi up -d
@@ -56,16 +65,21 @@ and a `scope`:
 
 Eval measures recall over distinct `authz` entries with matchable endpoints. On
 the secure twin, only entries marked `gated: false` contribute to recall.
-Eval counts only confirmed verdicts with evidence. Negative endpoints and gated
+Eval includes confirmed verdicts with a nonblank evidence reference. Recall and
+cost per bug require a completed run with no pending decisions, including older
+decisions outside the selected range. Negative endpoints and gated
 findings on the secure twin contribute to false positives. The dashboard flags
 unmatched verdicts on the vulnerable twin for triage. Cost per confirmed bug
-divides the run's Langfuse spend by the distinct matched confirmed bugs.
+divides the run's Langfuse spend by the distinct matched confirmed bugs, including
+matches outside the recall denominator. Missing spend or zero matches leaves
+cost per bug unavailable.
 
 The orchestrator also produces a deterministic signal evaluation for completed
 runs. It uses finding IDs and its own ground-truth denominator. A signal on the
-secure twin for a gated finding counts as a false positive and removes that
-finding from signal recall. See the [orchestrator README](../orchestrator/README.md).
+secure twin for a gated finding counts as a false positive. The finding stays
+in the authz denominator if applicable and earns no recall credit. See the
+[orchestrator README](../orchestrator/README.md).
 
-The files name *where* a bug is and *which category* — never how to exploit it.
-Proof of a finding is the replayable request/response pair the harness captures
-at run time, per principle 3 (no evidence, no report).
+Ground truth describes expected outcomes. A match, a signal and a nonblank
+reference each answer different questions. The [redacted run records](../orchestrator/README.md#run-records)
+omit details needed to reconstruct a request. Review the evidence independently.

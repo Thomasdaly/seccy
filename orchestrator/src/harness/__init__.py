@@ -40,7 +40,11 @@ def main() -> None:
     ap.add_argument("--program", default="lab", help="program/engagement label stored on the run")
     args = ap.parse_args()
 
-    cfg = Config()
+    try:
+        cfg = Config()
+    except ValueError:
+        # Conversion errors can include the full environment value.
+        sys.exit("configuration refused: check numeric settings and the stop file path")
 
     if args.target == "vampi":
         target = _vampi()
@@ -53,6 +57,7 @@ def main() -> None:
         _dry_run(cfg, spec)
         return
 
+    from .engagement import EngagementRefused
     from .guardrails import KillEngaged, ScopeViolation
     from .loop import run
 
@@ -71,6 +76,8 @@ def main() -> None:
         sys.exit(EXIT_KILLED)
     except ScopeViolation as exc:
         sys.exit(f"scope violation: {exc}")
+    except EngagementRefused as exc:
+        sys.exit(f"engagement refused: {exc}")
     sys.exit(exit_code(report.status))
 
 

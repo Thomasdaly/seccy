@@ -33,8 +33,8 @@ jobs:
       - name: Install PostgreSQL 17 for the disposable cluster
         run: brew install postgresql@17
 
-      - name: Run offline orchestrator tests
-        run: .venv/bin/python -m unittest discover -s tests
+      - name: Run offline orchestrator and engagement tests
+        run: .venv/bin/python -m unittest discover -s tests -v
 
       - name: Exercise the standalone safety module with synthetic settings
         run: .venv/bin/python -m unittest discover -s tests -p test_safety_check.py -k test_module_entry_point_reports_success_and_failure

@@ -1,7 +1,24 @@
 # Orchestrator
 
-The CLI supports the configured VAmPI lab twins. Dry run reads the vendored
-OpenAPI spec and prints the operation inventory.
+## Current scope
+
+The CLI supports the configured VAmPI lab twins. The repository also contains
+crAPI ground truth for the dashboard. The CLI has no crAPI or bounty-program
+adapter. See the [project checklist](../docs/harness-stack-guide.md#9-first-run-checklist).
+
+- [x] The [offline rehearsal](#offline-safety-rehearsal) covers stop signals,
+  scope denials, redaction and the handoff to human review.
+- [x] [Database tests](../db/test_review_permissions.py) cover named reviewer
+  decisions, evidence checks and rejected writes from the runner and viewer.
+- [x] The [engagement check](../docs/engagement-readiness.md) validates scope,
+  rate and any required record before database or HTTP access. The CLI checks
+  that both lab endpoints are allowed even when a record is valid.
+- [ ] Isolation for reproducing evidence remains unverified. The macOS decoder
+  sandbox covers response parsing only. HTTP requests originate in the runner.
+
+## Run records
+
+Dry run reads the vendored OpenAPI spec and prints the operation inventory.
 
     uv run harness --target vampi --dry-run
 
@@ -24,13 +41,16 @@ exchange records the method, origin, route template (such as
 `/books/v1/{book_title}`), status, content kind (`json`, `text` or `other`),
 response size in bytes, and an error kind from a fixed list. It never records
 the concrete path, query, headers or response values. Body values become
-`[redacted]`, apart from booleans and nulls under known keys.
+`[redacted]`, apart from booleans and nulls under known keys. This summary
+can support triage, but it cannot reconstruct the original exchange. An
+evidence reference records where to look. A reviewer must still inspect the
+underlying material before drawing conclusions.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Run completed (`status` `done`). Evidence still needs manual review; this does not mean findings were confirmed. |
 | 130 | Stopped by the stop file, `HARNESS_KILL=1`, the shared stop, or Ctrl-C (`status` `killed`). |
-| 1 | Run failed, or a scope violation was refused (the message starts with `scope violation:`). |
+| 1 | Run failed or startup refused. A refusal starts with `configuration refused:`, `scope violation:` or `engagement refused:`. |
 | 2 | Invalid command-line arguments. |
 
 | Variable | Default | Meaning |
@@ -41,6 +61,7 @@ the concrete path, query, headers or response values. Body values become
 | HARNESS_KILL | unset | Set to 1 in the runner environment to prevent dispatch. Use the file to stop an existing process. |
 | HARNESS_DATABASE_URL | unset | Required for live runs. Use the same direct, session-preserving Postgres database for all runners. |
 | HARNESS_ARTIFACTS_DIR | artifacts | Directory for private, redacted artifacts and the run report. |
+| HARNESS_ENGAGEMENT_FILE | unset | Engagement record outside the repository. Required unless the run uses `--program lab` with only lab twin entries. See [engagement readiness](../docs/engagement-readiness.md). |
 
 Apply `db/harness.sql` before live use. It creates a shared policy that starts
 stopped with a 250 ms minimum interval. The database operator controls
@@ -81,6 +102,7 @@ From `orchestrator/`, use the local Python environment for the standalone check
 and the mock-only rehearsal:
 
     .venv/bin/python -m harness.safety_check
+    .venv/bin/python -m unittest discover -s tests -p 'test_engagement.py' -v
     .venv/bin/python -m unittest discover -s tests -p 'test_safety_rehearsal.py'
 
 The standalone check prints one result per check. It reports the resolved
@@ -94,15 +116,16 @@ an evidence file, creates the configured artifact directory if needed, and
 removes its temporary canary even when the permission check fails.
 
 Exit `0` means all local checks passed. Exit `1` means at least one check failed.
-These results cover local safety controls. Live dispatch requires separate
-authorization and service reachability.
+These results cover local safety controls. The standalone check does not
+validate an engagement record or authorize dispatch. The engagement tests
+use synthetic records and verify that startup refusals precede connections.
 
 The rehearsal uses a fake shared policy, fake database writer, and HTTP mock
 transport. It checks that stops and scope denials block requests and that
 synthetic secrets stay out of artifacts, database write arguments, CLI output,
 and logs with default and explicit diagnostic levels. A positive signal
 produces a `needs_review` verdict. A stopped run leaves the completed signal
-summary empty. Both commands run offline.
+summary empty. All three commands run offline.
 
 The [Offline safety workflow](../.github/workflows/offline-safety.yml) runs
 the suite and standalone module check on macOS using locked dependencies.

@@ -13,9 +13,10 @@ from uuid import uuid4
 
 import httpx
 
+from . import engagement
 from .config import Config
 from .executor import Executor
-from .guardrails import Guardrails, KillEngaged, KillSwitch
+from .guardrails import Guardrails, KillEngaged, KillSwitch, ScopeAllowlist
 from .models import Usage
 from .scoring import Outcome, Report, load_ground_truth, score
 from .shared_dispatch import SharedDispatch
@@ -27,6 +28,15 @@ def run(cfg: Config, target, spec_path: str, gt_path: str, program: str) -> Repo
     kill = KillSwitch(cfg.kill_switch_file)
     if kill.engaged():
         raise KillEngaged(kill.detail())
+    # Outside the private lab, refuse before any database or network access
+    # unless a reviewed engagement record covers the program, scope and pace.
+    engagement.check(program, cfg.scope_allowlist, cfg.rate_limit_rps)
+    # A record does not retarget the selected profile. Check both endpoints
+    # before opening the shared policy database, even for a valid record.
+    scope = ScopeAllowlist(cfg.scope_allowlist)
+    scope.check(target.base)
+    if target.control:
+        scope.check(target.control)
 
     ground_truth = load_ground_truth(gt_path)
     operations = map_operations(load_spec(spec_path))

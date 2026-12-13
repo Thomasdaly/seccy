@@ -1,55 +1,40 @@
-# AI authorization-testing harness — cutting-edge stack & build guide
+# Seccy stack and readiness guide
 
-**Scope:** a model-agnostic harness for **authorized** work only (bug-bounty scopes you're enrolled in, or client targets under a signed SoW). The scope allowlist, rate limit and kill switch are required controls. The harness must refuse hosts outside the authorized scope.
+**Current scope · 14 December 2026.** The runner supports the private VAmPI
+lab twins. The dashboard also recognises crAPI records. Neither the lab nor
+the synthetic demo establishes permission to test an external system.
 
-The stack descriptions and [architecture diagram](harness-architecture.svg) describe the design. Use the [root README](../README.md), [orchestrator README](../orchestrator/README.md), and [dashboard README](../dashboard/README.md) for the current implementation and its operating procedures.
-
----
+Start with the [first-run checklist](#9-first-run-checklist). The
+[architecture diagram](harness-architecture.svg) and its
+[editable source](harness-architecture.drawio) distinguish proposed components
+from deployed services. The [project overview](../README.md#progress) records
+the revision checked.
 
 ## 1. Design principles
 
-1. **The harness is the moat, not the model.** Every model is a swappable endpoint behind one router. When a better/cheaper open model ships, you change one config line.
-2. **Three cost tiers.** Local models do high-volume glue for free; hosted *open* models (GLM/DeepSeek/Qwen) do cheap reasoning at ~1/16–1/20 of the frontier price (GLM-4.6 $0.50/$2 vs Claude Fable 5.2 $8/$40 per M tokens); a frontier model is called only on hard steps or to make the final finding judgment.
-3. **No evidence, no report.** Nothing becomes a "finding" until the harness has a replayable request/response pair that proves it. This is what separates earning hunters from the slop that got programs shut down.
-4. **Isolate reproduction from credentials.** The box that holds your API keys and session tokens must never be the box that executes untrusted replay steps. (Elastic's public triage design self-destructs the repro VM after 30 minutes for exactly this reason.)
-5. **Everything is metered.** You can't manage "cost per accepted report" if you can't see token spend per run.
+1. **Keep decisions auditable.** A deterministic lab signal can enter the review queue. A named reviewer decides the verdict.
+2. **Account for model use by route.** Separate local calls, hosted reasoning and judge spend. Route configuration alone says nothing about which calls a run made.
+3. **Require evidence.** A nonblank reference is a database prerequisite for confirmation. A reviewer must still verify the evidence, the claimed impact and the limits of the observation.
+4. **Separate credentials from untrusted work.** The response decoder has a narrow sandbox. Isolating an entire reproduction requires a separate boundary.
+5. **Measure cost and coverage.** Preserve missing telemetry as unknown and distinguish run costs from the cost of an accepted report.
 
----
+## 2. Hardware roles
 
-## 2. Hardware roles (two machines + a mesh)
-
-| Machine | Role | Why |
+| Machine | Current responsibility | Boundary |
 |---|---|---|
-| **M1 laptop** | Dev box + orchestrator + local reasoning/embeddings (MLX). Holds the target session tokens | Apple Silicon + MLX is the fastest local inference you own; best place to run the agent loop |
-| **RTX 2060 laptop (Windows + WSL2)** | Always-on runner: Ollama, Docker services (router, DBs, tracing), the **reproduction sandbox**, and the offline **target lab** — all inside WSL2 (Ubuntu) | 24/7 x86 worker; 6 GB handles 7–8B glue models + embeddings; WSL2 passes the GPU through to Ollama |
-
-Mesh both with **Tailscale** so they form one private network with no port-forwarding. The orchestrator on the M1 calls the 2060's services over the tailnet, and the offline lab is reachable only inside it.
-
-**Keeping isolation with two boxes.** A third machine would have given the repro sandbox its own host. With two, run it on the 2060 in a **separate throwaway VM** — a second WSL2 distro (Windows) or `runsc`/gVisor (Linux) — on a locked-down network, each instance handed only the single probe to replay, never the target credential store (which stays on the M1) and never the LiteLLM keys. That preserves principle 4.
-
----
+| M1, macOS | Python 3.13 runner, private artifacts, offline tests | The runner performs HTTP I/O. A separate local process decodes a single response. |
+| RTX 2060, WSL2 | Docker services, Ollama and the optional private lab | The lab has separate configuration. A credential-isolated reproduction environment has yet to be verified. |
 
 ## 3. The stack
 
-| Layer | Tool (2026 cutting-edge) | Role |
-|---|---|---|
-| Orchestrator | **LangGraph** (stateful graph loop) or a lean custom async loop | Drives plan → probe → observe → judge → report, with retries |
-| Model router | **LiteLLM** (proxy mode) | One OpenAI-compatible endpoint; routes each call to local / hosted-open / frontier |
-| Local inference | **MLX / LM Studio** (M1), **Ollama** (2060) | Qwen3-8B, GLM-4-9B, `bge-m3` embeddings |
-| Hosted open | **OpenRouter** or **DeepInfra / Fireworks** | GLM-4.6, DeepSeek-V3, Qwen3-235B for probe planning |
-| Frontier | Anthropic / OpenAI API (Cyber-verified) | Hard chains + final judgment only |
-| Identity manager | Custom module | N users × M tenants × roles, their live sessions/tokens — the heart of authz testing |
-| Surface mapping | OpenAPI/GraphQL schema ingest, APK endpoint extraction | Builds the operation map the planner walks |
-| HTTP engine | **httpx** + **mitmproxy**, or drive **Caido / Burp** via their MCP servers | Capture + replay |
-| Browser | **Playwright** | Authenticated login flows, SSO, MFA |
-| Vector store | **Qdrant** (Docker) or **LanceDB** (embedded) | Dedup incoming findings by embedding similarity |
-| Findings DB | **Postgres** (Docker) | Findings, evidence pointers, run metadata |
-| Artifact store | Local FS or **MinIO** | Raw req/resp blobs, screenshots |
-| Repro sandbox | Ephemeral **Docker** containers (optionally **gVisor**) | Isolated replay, torn down per run |
-| Observability | **Langfuse** (self-host, Docker) | Traces every loop; token + USD cost per run |
-| Mesh | **Tailscale** | Private network across the two laptops |
-
----
+| Component | Current implementation |
+|---|---|
+| [Orchestrator](../orchestrator/README.md) | Python lab runner with a vendored spec, deterministic signal evaluation and a human review queue |
+| [Database](../db/harness.sql) | PostgreSQL stores run metadata, evidence references, verdicts and shared stop policy. Reviewer and runner permissions are separate. |
+| [Dashboard](../dashboard/README.md) | FastAPI and local static assets. The dashboard reads upstream data and writes its own health history to a dedicated SQLite volume. |
+| [Services](../docker-compose.yml) | LiteLLM, Qdrant, PostgreSQL, Langfuse and its worker, ClickHouse, Redis, MinIO and the dashboard |
+| [Review archive](../orchestrator/README.md#cross-run-review-archive) | Optional Qdrant archive using derived identifiers. A reviewer links related records across runs. |
+| [Lab](../lab/README.md) | VAmPI twins and optional crAPI fixtures. The dashboard and runner use different scoring rules. |
 
 ## 4. High-level install
 
@@ -58,7 +43,7 @@ Install Tailscale on each, then `tailscale up` — per OS:
 - **M1 (macOS):** `brew install --cask tailscale` (or the App Store app)
 - **RTX 2060:** inside WSL2 with `curl -fsSL https://tailscale.com/install.sh | sh` (or the Tailscale Windows installer on the host + WSL2 mirrored networking)
 
-### 4.1 RTX 2060 box (Windows + WSL2) — services runner + sandbox + lab
+### 4.1 RTX 2060 box (Windows + WSL2) — services and optional lab
 
 Run everything from a WSL2 Linux shell; the Windows host only supplies the GPU driver.
 
@@ -84,9 +69,8 @@ nvidia-smi
 ollama pull qwen3:8b && ollama pull bge-m3
 ```
 
-- **GPU check:** `ollama run qwen3:8b` should load on the 2060; a CPU fallback means the CUDA-on-WSL driver is missing.
+- **GPU check:** `ollama run qwen3:8b` should load on the 2060. Check GPU visibility if it falls back to CPU.
 - **Networking:** running Tailscale inside the distro puts the services straight on the tailnet. (Alternative: Tailscale on the Windows host + WSL2 **mirrored networking** on Windows 11.) Bind the lab to the tailnet only — never a public interface.
-- **Repro sandbox:** install a **second Ubuntu distro** (`wsl --install -d Ubuntu-sandbox`, or import a second copy) and run the ephemeral repro containers there — a clean VM boundary from the services distro, each handed only the single probe.
 - Don't want to manage `dockerd`? Install Docker Desktop for Windows and turn on WSL integration for this distro instead; `docker` then works in the shell with GPU support and you can skip the systemd + Docker-Engine step.
 
 **Tune WSL2 as an always-on runner.** Four settings stop Windows and the VM contending for resources and keep the box up headless:
@@ -124,110 +108,79 @@ Keep the repo, models and container volumes inside the Linux filesystem (`~/…`
 
 Use the checked-in [Compose configuration](../docker-compose.yml) with the [2060 setup instructions](../README.md#2060-services-setup-wsl2). Published services bind to the configured tailnet IP and default to loopback. The [lab README](../lab/README.md) covers the separate lab configuration.
 
-### 4.2 M1 — orchestrator + local reasoning
-```bash
-# fast Python toolchain
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv init harness && cd harness
-uv add langgraph litellm httpx playwright qdrant-client psycopg[binary] langfuse
-uv run playwright install chromium
+### 4.2 M1 — existing Python project
 
-# local models on Apple Silicon
-brew install ollama   # or LM Studio for MLX-backed serving
-ollama pull qwen3:8b
-```
-Point the harness at the router over the tailnet: `LITELLM_BASE_URL=http://<2060-tailscale-ip>:4000`.
+Use [orchestrator/pyproject.toml](../orchestrator/pyproject.toml) and the
+checked-in lockfile. The [offline workflow](../.github/workflows/offline-safety.yml)
+shows the Python version and locked installation. The dashboard keeps browser
+test dependencies in a [separate environment](../dashboard/README.md#browser-regression-checks).
 
----
+## 5. Model routing and cost
 
-## 5. Model routing (LiteLLM `config.yaml`)
+[litellm.config.yaml](../litellm.config.yaml) defines the local `glue` and
+`embed` routes and hosted `planner` and `judge` routes. The current lab loop
+does not send lab observations to these models. The dashboard can display
+historical Langfuse sessions independently of the runner.
 
-```yaml
-model_list:
-  # Tier 0 — local, free, high-volume glue
-  - model_name: glue
-    litellm_params: { model: ollama/qwen3:8b, api_base: http://host.docker.internal:11434 }
-  - model_name: embed
-    litellm_params: { model: ollama/bge-m3, api_base: http://host.docker.internal:11434 }
-  # Tier 1 — hosted open, cheap reasoning (~1/16–1/20 frontier cost)
-  - model_name: planner
-    litellm_params: { model: openrouter/z-ai/glm-4.6 }
-  # Tier 2 — frontier, hard steps only
-  - model_name: judge
-    litellm_params: { model: anthropic/claude-fable-5-2 }
-litellm_settings:
-  success_callback: ["langfuse"]     # every call → cost + trace
-```
-In the harness: classify/normalize/dedup → `glue`; plan probes → `planner`; final finding judgment or a stalled run → `judge`.
+The 2060 serves `qwen3:8b` for local inference and `bge-m3-cpu` for embeddings.
+The [stack setup script](../scripts/setup-2060.sh#L51) creates the CPU-only
+model from `bge-m3`. Pulling the base model alone leaves the embed route
+without its configured model.
+This repository has no training job or approved training dataset. A dashboard
+verdict does not grant permission to train on the underlying records.
 
----
+Flows joins the highest-spend 200 sessions in its window by run ID. Run detail
+uses the individual session around the run's timestamps. A dash denotes a
+missing metric. A measured free call displays as `$0`. An untracked session
+does not establish a cost for a particular database run.
 
-## 6. The agent loop (abstract — no payloads)
+## 6. From a lab record to a decision
 
-```
-build identity set     # N users × M tenants × roles  → live sessions
-map operations         # OpenAPI + GraphQL + APK  → operation list
-for each operation:
-    plan  = planner(operation, identities)          # which identity SHOULD/shouldn't access
-    for each probe in plan:
-        resp = replay(probe) in SANDBOX             # isolated container
-        obs  = glue(resp)                           # normalize, extract signal
-        if looks_interesting(obs):
-            verdict = judge(probe, obs, identities) # frontier confirms cross-boundary access
-            if verdict.confirmed and has_replayable_evidence(probe, resp):
-                if not duplicate(embed(obs)):       # Qdrant similarity
-                    record_finding(evidence=req_resp_pair)
-enforce throughout: scope_allowlist, rate_limit, kill_switch
-```
-The methodology (same identity, vary the object/tenant, **diff the responses**) is standard BOLA/IDOR authorization testing — the edge is coverage, evidence discipline and dedup, not novel attacks.
+1. A completed lab run has a redacted summary and deterministic signal evaluation. A stopped run has no completed signal summary.
+2. The database supplies `needs_review` when the runner queues a verdict. The [read-only queue](../dashboard/README.md#human-review) includes pending rows across all dates.
+3. A named reviewer inspects private evidence and records one decision. Confirmation requires an evidence reference and a recognised severity.
+4. The dashboard counts unique, evidenced confirmations as findings. A confirmed lab record is still a lab result. Neither the dashboard nor the review archive submits reports.
 
----
+## 7. Guardrails
 
-## 7. Guardrails baked into the harness
+| Control | What the current implementation covers |
+|---|---|
+| Scope | Both VAmPI endpoints must be in the allowlist before the database connection. An empty override denies all. A different program or scope also requires an [engagement record](engagement-readiness.md). The record cannot change the selected profile. The executor checks each request separately. |
+| Pacing | The local rate limit and shared database policy both apply. The shared policy serialises participating live runners using the same database. |
+| Stop | Local stop signals and the shared stop prevent further dispatch at checked boundaries. An in-flight request may complete. The [runner notes](../orchestrator/README.md#run-records) describe the race at the last check. |
+| Privacy | Artifacts retain selected metadata and redacted values. Keep private artifacts, logs, credentials, dashboard exports and session links out of public reports and version control. |
+| Isolation | The macOS decoder receives the current response, which can itself contain secrets. The offline check covers decoder file and network restrictions. |
 
-- **Scope allowlist:** every outbound request checked against an explicit host/path allowlist derived from the program scope or SoW; anything else is dropped and logged.
-- **Rate limiting:** per-target request ceilings matching program rules (HackerOne/Bugcrowd both enforce this; breaching it gets you banned).
-- **Kill switch:** one flag halts all runners across the mesh.
-- **Data handling:** captured PII stays in the artifact store on your own machines; for client work, nothing leaves the tailnet.
+## 8. Evaluation and data handling
 
----
+Keep [deterministic signal scores](../orchestrator/README.md#run-records)
+separate from [reviewed dashboard scores](../lab/README.md#how-the-ground-truth-scores-a-run).
+They use different denominators. Eval excludes unfinished runs and runs with
+pending verdicts from recall and cost summaries. A missing cost stays unknown.
+A false-positive count alone does not establish a false-positive rate.
 
-## 8. Model improvement — the data flywheel
-
-Don't train a base model, and don't fine-tune an LLM early. The compounding asset is your **labelled corpus + eval harness**, not weights — the harness matters more than the model. Work the ladder cheapest-first:
-
-| Technique | Where it runs | ROI | When |
-|---|---|---|---|
-| Eval harness vs your planted-bug lab | CPU | Highest | Day one |
-| Retrieval memory (past patterns, known-non-issues, threat models) | CPU / M1 | Very high | Week 3+ |
-| Few-shot exemplars from confirmed findings | — | High | As findings accrue |
-| Small classifier (interesting vs noise) on `bge-m3` or a 1–3B model | M1 / 2060 | High, narrow | After a few hundred labels |
-| LoRA/QLoRA of a 7–14B open model | M1 (MLX, slow) or rented GPU | Marginal | Thousands of traces, one task |
-| RL (GRPO) on a verifiable reward | Rented H100s | High, costly | Late |
-
-**Log every run** to a clean schema so any later training — or an acquirer — can use it:
-```sql
-runs(id, ts, target, program)
-operations(run_id, method, path, schema_source)
-probes(op_id, identity, tenant, role, intent)
-exchanges(probe_id, request_blob, response_blob)
-verdicts(probe_id, label, severity, is_duplicate, evidence_ref)
-```
-
-**The eval harness is the keystone.** Point **promptfoo** (or a custom runner) at your planted-bug lab and score every prompt/model/router change on recall, false-positive rate, and cost per confirmed bug. This is the "training" that actually moves the needle, and it lets you swap in a cheaper model the moment it ties the incumbent.
-
-**The one local weight-training win** is the small classifier that kills glue-tier false positives — trainable on the M1 from your own "interesting / not" labels. A LoRA of a 7–14B model stays a worse *reasoner* than the hosted GLM-4.6 you'd route to anyway, so reserve it for a narrow repetitive task and rent the GPU.
-
-**RL is real but later.** Authorization testing has a rare gift — a *verifiable* reward: in the lab you know the planted ground truth, so a probe either confirmed the cross-tenant read or it didn't. That clean signal suits GRPO, but it needs a solid verifier and serious compute; do it on rented hardware once the eval harness is mature.
-
-**Hard boundary.** Client/target data (PII, tokens, NDA'd responses) must not enter weights or a hosted fine-tune API. Keep a **sanitised, consented training corpus** separate — strip secrets and PII; only own-lab and explicitly-permitted data ever touch training. Authorised to *test* a system is not authorised to *train on* its data.
-
----
+For a fair comparison, record the fixture and ground-truth revisions, review
+state, scoring definitions, sample counts, costs and missing data. Compare like
+windows and preserve the control results. Dashboard demo values provide no
+baseline evidence. Training and retrieval remain design ideas. Keep private
+program data out of training sets, model prompts and hosted services unless
+the data owner explicitly permits that use.
 
 ## 9. First-run checklist
 
-- [ ] Tailscale mesh up; services reachable only over the tailnet
-- [ ] Langfuse showing token + USD per run
-- [ ] Repro sandbox runs in an isolated VM/distro (second WSL2 distro on Windows, or gVisor on Linux) that never receives the target tokens (which stay on the M1) or the LiteLLM keys
-- [ ] Offline safety rehearsal verifies that scope denials and stop signals prevent dispatch. See the [orchestrator README](../orchestrator/README.md#offline-safety-rehearsal).
-- [ ] Beats a bare `Strix` baseline on your planted-bug lab before you point it at anything real
+Baseline evidence recorded for `345e536`. A check applies only to the observation
+described. The service check covered the main Compose project, excluding the
+separate lab and unrelated host services.
+
+- [x] **Private service bindings.** The 2060 published five stack ports on its Tailscale address. The worker, ClickHouse, Redis and MinIO published none. Ollama listened on the Docker bridge.
+- [x] **Usage accounting.** Calls, tokens and cost reconciled with step totals for five Langfuse sessions. One database run matched one free call with 142 tokens. Another lacked a trace. Four paid sessions had no corresponding run in the checked window.
+- [x] **Offline safety rehearsal.** [CI run 49109369312](https://github.com/Thomasdaly/seccy/actions/runs/49109369312) passed the [mock rehearsal](../orchestrator/tests/test_safety_rehearsal.py), decoder checks and disposable database permission tests.
+- [x] **Dashboard persistence.** The replacement container recovered two batches of health history and continued recording all nine services. [Deployment notes](../dashboard/README.md#deployment-and-verification)
+- [ ] **Reproduction isolation.** No independent verification of a separate environment without target credentials or service keys is recorded. A check on 14 December 2026 found only the `Ubuntu` WSL2 distro on the 2060 and no gVisor (`runsc`) runtime. Adding either needs Windows administrator or sudo access.
+- [ ] **Lab comparison.** No reviewed, like-for-like result against the proposed bare Strix baseline is recorded. It needs attended runs against the live lab, which agents are not allowed to start ([AGENTS.md](../AGENTS.md)).
+
+### Separate follow-ups
+
+- [x] **2060 checkout reconciled.** On 14 December 2026 the checkout fast-forwarded from `598b8e2` to `345e536`, matching the deployed dashboard. No containers were rebuilt. The Compose file validates and declares the `dashboard_health` volume and `DASHBOARD_HEALTH_DB`. The running container mounts the volume.
+- [ ] Physical Android testing is deferred. [Browser and assistive technology evidence](dashboard-frontend-audit.md#cross-browser-checks) covers desktop engines and emulation.
+- [x] **Engagement prerequisites.** [Engagement readiness](engagement-readiness.md) documents enrollment, scope, automation, data handling and disclosure. The [offline tests](../orchestrator/tests/test_engagement.py) were added after `345e536`. Check the [workflow for the revision under review](https://github.com/Thomasdaly/seccy/actions/workflows/offline-safety.yml?query=branch%3Amain) for the individual engagement tests.

@@ -20,6 +20,22 @@ from harness.targets import Probe, ProbeResult
 
 ORIGIN = "http://example.invalid"
 ROUTE = "/books/v1/{book_title}"
+SYNTHETIC_ENGAGEMENT = """\
+program: synthetic
+platform: synthetic
+policy_url: https://example.invalid/policy
+enrolled_on: 2000-01-01
+reviewed_on: 2000-01-01
+expires_on: 9999-12-31
+reviewed_by: synthetic-reviewer
+automation_permitted: true
+test_accounts_owned: true
+max_rps: 1000
+scope: ["example.invalid:80"]
+out_of_scope: []
+data_handling: synthetic
+disclosure_channel: synthetic
+"""
 
 
 class SafetyRehearsalTests(TestCase):
@@ -28,12 +44,15 @@ class SafetyRehearsalTests(TestCase):
         self.addCleanup(directory.cleanup)
         self.stop_file = Path(directory.name) / "stop"
         self.artifacts = Path(directory.name) / "artifacts"
+        engagement_file = Path(directory.name) / "engagement.yaml"
+        engagement_file.write_text(SYNTHETIC_ENGAGEMENT)
         self.enterContext(patch.dict(os.environ, {
             "HARNESS_KILL_SWITCH": str(self.stop_file),
             "HARNESS_SCOPE_ALLOWLIST": "example.invalid:80",
             "HARNESS_ARTIFACTS_DIR": str(self.artifacts),
             "HARNESS_RATE_LIMIT_RPS": "1000",
             "HARNESS_DATABASE_URL": "synthetic-database",
+            "HARNESS_ENGAGEMENT_FILE": str(engagement_file),
         }, clear=True))
         socket = self.enterContext(patch("socket.socket", side_effect=AssertionError("socket opened")))
         connect = self.enterContext(patch("psycopg.connect", side_effect=AssertionError("database opened")))

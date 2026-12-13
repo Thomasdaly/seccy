@@ -1,21 +1,37 @@
 # dashboard
 
 Read-only web console for the 2060 stack: **health, trends, flows, findings, eval, raw data**.
-Runs as a compose service on the 2060 and binds to the tailnet IP only, at
-`http://<TAILNET_IP>:8080`. Your browser asks for a login: any username, and
+Runs as a Compose service on the 2060 at `http://<TAILNET_IP>:8080` with a
+loopback fallback when `TAILNET_IP` is unset. Use any username and
 `DASHBOARD_PASSWORD` as the password.
+
+## Deployment and verification
+
+- [x] Dashboard image `345e536` passed its authenticated health and run checks
+  on the 2060. The public health endpoint answered and protected routes refused
+  unauthenticated requests.
+- [x] After replacement, the dashboard recovered both earlier sample batches
+  from the named volume and continued writing. The previous in-memory history
+  was lost at the upgrade. The other eight containers stayed running.
+- [x] [Browser and screen reader checks](../docs/dashboard-frontend-audit.md#cross-browser-checks)
+  covered Chromium, Firefox, WebKit and Orca.
+- [ ] Physical Android testing is deferred.
+
+Before a rebuild, check that the source revision includes both the volume mount
+and `DASHBOARD_HEALTH_DB`. On 14 December 2026 the 2060 checkout moved to
+`345e536`, matching the deployed image, and declares both. The setup script below provisions the **whole stack**.
 
 ```bash
 # on the 2060: set DASHBOARD_PASSWORD and DASHBOARD_DB_PASSWORD in .env, then
-sudo bash scripts/setup-2060.sh        # applies db/harness.sql, builds + starts the dashboard
+sudo bash scripts/setup-2060.sh
 
 # anywhere, no stack needed: synthetic data to see every view populated
 cd dashboard && pip install -r requirements.txt
 DASHBOARD_DEMO=1 LITELLM_CONFIG=../litellm.config.yaml uvicorn app:app --port 8080
 ```
 
-FastAPI backend (`backend.py`) plus a static page with no build step and no CDN
-(`static/`). Charts are hand-written SVG, so nothing leaves the tailnet.
+FastAPI serves the API and local [static files](static/). The SVG charts use
+no CDN or frontend build step. An explicit route probe can call hosted providers.
 
 ## Browser regression checks
 
@@ -75,7 +91,7 @@ the latest 25 events while the totals cover the full window.
 The dashboard reads the upstream services. The Flows view relies on this data:
 
 1. **Write the run schema** in `db/harness.sql` (guide §8 plus `guardrail_events`).
-   A finding is `verdicts.label = 'confirmed'` with an `evidence_ref` and
+   A finding requires `verdicts.label = 'confirmed'`, a nonblank `evidence_ref` and
    `is_duplicate = false`.
 2. **Tag every LiteLLM call** with its run and loop step:
    ```python
@@ -85,8 +101,10 @@ The dashboard reads the upstream services. The Flows view relies on this data:
    `session_id` joins Langfuse spend to `harness.runs.id` (per-run cost, cost per
    finding). `generation_name` names the rows in the Steps table: use names like
    `classify_op`, `plan_probes`, `observe`, `judge_finding`, `dedup_embed`.
-3. **Log guardrails** as `guardrail_events` rows: `scope_denied` and `rate_limited`
-   with the host, and `kill_switch` with detail `engaged …` or `released`.
+3. **Log guardrails** in `guardrail_events`. The runner records `rate_limited`
+   with the allowed host and port, `scope_denied` without the rejected host,
+   and `kill_switch` with the stop reason. Pre-connection refusals create no
+   run or event rows.
 4. **Name lab targets** so the Eval tab can score them: set `runs.target` to the
    base URL the run attacked (`http://$TAILNET_IP:5061`, `:5062` for VAmPI's secure
    twin, `:8888` for crAPI) or a name whose first token is the lab name (`vampi`,
@@ -105,7 +123,9 @@ The dashboard reads the upstream services. The Flows view relies on this data:
 ## Human review
 
 Open **Findings → Needs review**, select a verdict, and note its ID and run.
-Open the redacted evidence reference on the runner to inspect the exchange.
+Use the evidence reference to inspect the [redacted summary](../orchestrator/README.md#run-records)
+on the runner. It omits the request values needed to reconstruct an exchange.
+Confirm only after independently verifying the evidence and impact.
 The dashboard has read-only access and uses a shared viewer password.
 Browser decisions would require individual authentication and a write API
 that can attribute each decision to the signed-in reviewer.
@@ -128,7 +148,7 @@ Existing decisions retain their labels and any existing evidence.
 
 ## Security
 
-- Bound to `TAILNET_IP` like the other services. Basic auth on every route
+- Bound to `TAILNET_IP` with a loopback fallback. Basic auth in live mode on every route
   except `/healthz`. Strict CSP (`default-src 'self'`); untrusted strings
   (generations, payloads, hosts) are rendered with `textContent` only.
 - Gets only the secrets it reads with (no `env_file`): the LiteLLM key for the
