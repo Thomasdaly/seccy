@@ -56,7 +56,13 @@ After the dashboard follow-ups, the [browser regression suite](../dashboard/brow
 
 Desktop checks covered keyboard navigation, browser history, all four ranges, chart controls, unavailable usage, retries with and without a saved snapshot, and cancellation of delayed range and run requests. Findings checks covered empty search, review filter focus, both paging directions, dialog focus and Escape, and reopening a run by URL. The filtered CSV contained all 57 pending GET verdicts exactly once, including the seven beyond the first page.
 
-The [local test instructions](../dashboard/README.md#browser-regression-checks) use synthetic data. These checks use desktop engines at different viewport widths. Manual screen-reader testing and physical device testing remain open. The axe and performance measurements above belong to the earlier Chromium audit.
+The [local test instructions](../dashboard/README.md#browser-regression-checks) use synthetic data. The two narrow widths also exercise touch input on all three engines. The suite taps Findings, filters the review queue, opens a verdict and closes it. It checks distinct verdict names and a minimum 44 × 44 CSS pixels for the review filter, row button, search box, selected range label and Close button. Physical device testing remains open. The axe and performance measurements above belong to the earlier Chromium audit.
+
+## Screen reader check
+
+With Orca 43.1 and Firefox ESR in an isolated Linux desktop, we checked Orca's speech output while navigating the synthetic dashboard by keyboard. From Health, use the Right arrow and Enter to select Trends, then Tab to the spend chart. Orca announced the selected tab, the chart name, the date and route values. Left arrow announced the previous day's values.
+
+On Findings, Tab to the filters, activate Needs review and continue to the first queued record. Orca originally announced only the date and “View details”. It now includes the verdict ID, method and endpoint. Enter opened a dialog whose Close button identified the same verdict. After tabbing into Record details, Escape returned to the original row and Orca repeated the verdict. This check used recorded speech events with automated keystrokes. It covers one desktop screen reader.
 
 ## Synthetic dashboard snapshot
 

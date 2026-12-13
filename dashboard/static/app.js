@@ -190,7 +190,7 @@ function table(cols, rows, { onRow, empty = "Nothing here yet.", cap } = {}) {
         const value = (c.render ? c.render(r) : c.fmt ? c.fmt(r[c.key]) : r[c.key]) ?? "—";
         const content = onRow && index === 0
           ? h("button", { type: "button", class: "row-action", onclick: (event) => { event.stopPropagation(); onRow(r); } },
-            value, h("span", { class: "sr-only" }, " — View details"))
+            value, h("span", { class: "sr-only" }, " — ", c.actionLabel?.(r) || "View details"))
           : value;
         return h("td", { class: [c.align === "r" ? "r" : "", c.cls || ""].join(" ").trim() || null, title: c.title ? c.title(r) : null }, content);
       }));
@@ -542,7 +542,7 @@ function renderFlows(d) {
       { label: "Errors", align: "r", render: (r) => (r.errors ? `${fmtInt(r.errors)} · ${fmtPct(r.errors / r.calls, 1)}` : "0") },
     ], d.steps, { empty: "No generations in this range." }));
 
-  const runsCard = card("Runs", "Harness runs joined to Langfuse sessions (pass the run id as LiteLLM metadata session_id). Untracked = traced session with no harness.runs row.",
+  const runsCard = card("Runs", "Usage comes from the top 200 Langfuse sessions by spend. A dash means unavailable. Open a run for its individual trace totals.",
     table([
       { label: "Run", render: (r) => h("span", { class: "mono" }, r.id) },
       { label: "Target", render: (r) => r.target || h("span", { class: "muted" }, "—") },
@@ -553,6 +553,7 @@ function renderFlows(d) {
       { label: "Probes", key: "probes", fmt: fmtInt, align: "r" },
       { label: "Findings", key: "findings", fmt: fmtInt, align: "r" },
       { label: "LLM calls", key: "calls", fmt: fmtInt, align: "r" },
+      { label: "Tokens", key: "tokens", fmt: fmtInt, align: "r" },
       { label: "LLM spend", key: "cost", fmt: fmtUSD, align: "r" },
       { label: "Per finding", key: "cost_per_finding", fmt: fmtUSD, align: "r" },
     ], d.runs, { onRow: (r) => (r.tracked ? openRun(r.id) : openDrawer(`Session ${r.id}`, r)), empty: "No runs in this range.", cap: 15 }));
@@ -647,8 +648,8 @@ async function openRun(id) {
     notices(d.notes),
     h("div", { class: "tiles d-tiles" },
       tile("Status", badge(r.status === "done" ? "good" : r.status === "running" ? "unknown" : "warning", r.status), fmtDur(r.started_at, r.ended_at)),
-      tile("LLM spend", fmtUSD(r.cost), `${fmtInt(r.calls)} calls`),
-      tile("Findings", fmtInt(r.findings), r.cost_per_finding ? `${fmtUSD(r.cost_per_finding)} each` : "unique, evidenced"),
+      tile("LLM spend", fmtUSD(r.cost), r.calls == null ? "Usage unavailable" : `${fmtInt(r.calls)} calls · ${fmtInt(r.tokens)} tokens`),
+      tile("Findings", fmtInt(r.findings), r.cost_per_finding != null ? `${fmtUSD(r.cost_per_finding)} each` : "unique, evidenced"),
       sc && sc.recall != null ? tile("Recall", fmtPct(sc.recall), `${sc.hit} of ${sc.of} authz bugs`) : null,
       sc ? tile("False positives", fmtInt(sc.counts.fp), `${sc.lab} ${sc.twin} twin`) : null),
     drawerSection("Run", kv([["Target", r.target], ["Program", r.program], ["Started", fmtWhen(r.started_at)], ["Ended", r.ended_at ? fmtWhen(r.ended_at) : "—"]]),
@@ -765,7 +766,8 @@ function renderFindings(d, loadedParams) {
     prev.disabled = !data.previous;
     next.disabled = !data.next;
     holder.replaceChildren(table([
-      { label: review ? "Queued" : "Date", key: "judged_at", fmt: fmtWhen, cls: "nw" },
+      { label: review ? "Queued" : "Date", key: "judged_at", fmt: fmtWhen, cls: "nw",
+        actionLabel: (r) => `View verdict ${r.id} · ${r.method || "?"} ${r.path || ""}` },
       { label: "Status", render: labelBadge },
       review
         ? { label: "Evidence", render: (r) => hasEvidenceRef(r) ? "Reference present" : badge("warning", "Missing") }
@@ -943,6 +945,7 @@ function openDrawer(title, obj) {
   const drawer = $("#drawer");
   if (!drawer.open) drawerTrigger = document.activeElement;
   $("#drawer-title").textContent = title;
+  $("#drawer-close").setAttribute("aria-label", `Close ${title}`);
   const body = $("#drawer-body");
   body.scrollTop = 0;
   body.replaceChildren(obj instanceof Node ? obj : h("pre", {}, typeof obj === "string" ? obj : JSON.stringify(obj, null, 2)));

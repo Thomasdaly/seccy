@@ -12,6 +12,44 @@ from demo import DemoBackend
 
 
 class ReviewQueueTests(IsolatedAsyncioTestCase):
+    async def test_run_metrics_distinguish_missing_data_from_free_calls(self):
+        backend = Backend()
+        self.addAsyncCleanup(backend.close)
+        run = dict(id="sample", started_at=100, ended_at=200, target="synthetic", findings=1)
+        backend.run_row = AsyncMock(return_value=(run, []))
+        backend.verdict_rows = AsyncMock(return_value=[dict(label="confirmed", evidence_ref="file")])
+        backend.lf_metrics = AsyncMock(return_value=[])
+        for data, expected in [
+            ([], (None, None, None)),
+            ([("0", "142")], (1, 142, 0)),
+            ([("0.125", "54"), ("0.25", "46")], (2, 100, 0.375)),
+            ([("0.125", "54"), (None, "46")], (2, 100, None)),
+            ([("invalid", None)], (1, None, None)),
+        ]:
+            with self.subTest(data=data):
+                backend.lf_metrics.return_value = [
+                    dict(name="step", count_count=1, sum_totalTokens=t, sum_totalCost=c) for c, t in data]
+                detail = await backend.run_detail("sample")
+                row = detail["run"]
+                self.assertEqual((row["calls"], row["tokens"], row["cost"]), expected)
+                self.assertEqual(row["cost_per_finding"], expected[2])
+        backend.lf_metrics.side_effect = RuntimeError("private mock detail")
+        failed = await backend.run_detail("sample")
+        self.assertIsNone(failed["run"]["cost"])
+        self.assertNotIn("private mock detail", str(failed))
+
+    async def test_flow_runs_keep_unknown_spend_distinct_from_zero(self):
+        backend = DemoBackend()
+        self.addAsyncCleanup(backend.close)
+        backend.session_rows = AsyncMock(return_value=[])
+        rows = (await backend.flows("7d"))["runs"]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertIsNone(row["calls"])
+            self.assertIsNone(row["tokens"])
+            self.assertIsNone(row["cost"])
+            self.assertIsNone(row["cost_per_finding"])
+
     async def test_old_pending_work_stays_visible_outside_the_findings_range(self):
         backend = DemoBackend()
         self.addAsyncCleanup(backend.close)

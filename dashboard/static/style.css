@@ -159,7 +159,7 @@ main { max-width: var(--content); margin-inline: auto; padding: 0 var(--gutter) 
   .tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; }
   .tabs button { padding-inline: .25rem; font-size: .8125rem; }
 }
-@media (max-width: 340px) {
+@media (max-width: 440px) {
   .tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .top-right { gap: .375rem; }
   .top-right .pill { padding: .1875rem .375rem; gap: .25rem; font-size: .6875rem; }
@@ -376,6 +376,12 @@ table.data .mono { white-space: nowrap; }
 
 .hbars { min-width: 0; overflow-wrap: anywhere; }
 .hbars .num .small { white-space: normal; }
+@media (pointer: coarse), (max-width: 760px) {
+  .seg label, .btn, .chip, .toggle, .search, .row-action, .subnav button, .link-btn {
+    min-height: 2.75rem; min-width: 2.75rem;
+  }
+  .search { font-size: 1rem; }
+}
 @media (max-width: 500px) {
   .hbars .num .small { display: block; max-width: 12ch; }
   .split-legend { gap: 4px 8px; }

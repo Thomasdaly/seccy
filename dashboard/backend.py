@@ -102,6 +102,23 @@ def opt_num(v: Any) -> float | None:
     return None if v is None or v == "" else num(v)
 
 
+def run_metric(value: Any) -> float | None:
+    """Missing or invalid telemetry must not appear as a measured zero."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return result if math.isfinite(result) and result >= 0 else None
+
+
+def run_totals(rows: list[dict]) -> dict:
+    totals = {}
+    for key in ("calls", "tokens", "cost"):
+        values = [row.get(key) for row in rows]
+        totals[key] = sum(values) if values and None not in values else None
+    return totals
+
+
 def iso(t: float) -> str:
     return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -925,9 +942,10 @@ class Backend:
 
     async def session_rows(self, since: float, until: float) -> list[dict]:
         """Top sessions by spend (sessionId is high-cardinality: top-N only, no time dimension)."""
-        rows = await self.lf_metrics(since, until, ["sessionId"], [("count", "count"), ("totalCost", "sum")],
+        rows = await self.lf_metrics(since, until, ["sessionId"], [("count", "count"), ("totalCost", "sum"), ("totalTokens", "sum")],
                                      order=[{"field": "sum_totalCost", "direction": "desc"}], limit=200)
-        return [{"session_id": r.get("sessionId"), "calls": num(r.get("count_count")), "cost": num(r.get("sum_totalCost"))}
+        return [{"session_id": r.get("sessionId"), "calls": run_metric(r.get("count_count")),
+                 "tokens": run_metric(r.get("sum_totalTokens")), "cost": run_metric(r.get("sum_totalCost"))}
                 for r in rows if r.get("sessionId")]
 
     async def route_totals(self, since: float, until: float) -> list[dict]:
@@ -1111,15 +1129,17 @@ class Backend:
             for r in h.get("runs", []) if h.get("available") else []:
                 s = sessions.get(r["id"], {})
                 seen.add(r["id"])
-                runs.append({**r, "tracked": True, "calls": s.get("calls", 0), "cost": s.get("cost", 0.0),
-                             "cost_per_finding": (s.get("cost", 0) / r["findings"]) if r["findings"] else None})
+                cost = s.get("cost")
+                runs.append({**r, "tracked": True, "calls": s.get("calls"), "tokens": s.get("tokens"), "cost": cost,
+                             "cost_per_finding": cost / r["findings"] if r["findings"] and cost is not None else None})
             for sid, s in sessions.items():
                 if sid in seen or len(runs) >= 60:
                     continue
                 runs.append({"id": sid, "target": None, "program": None, "status": "untracked", "tracked": False,
                              "started_at": None, "ended_at": None, "operations": None, "probes": None,
-                             "findings": None, "calls": s["calls"], "cost": s["cost"], "cost_per_finding": None})
-            runs.sort(key=lambda r: (r["tracked"], r["started_at"] or 0, r["cost"]), reverse=True)
+                             "findings": None, "calls": s["calls"], "tokens": s.get("tokens"),
+                             "cost": s["cost"], "cost_per_finding": None})
+            runs.sort(key=lambda r: (r["tracked"], r["started_at"] or 0, r["cost"] or 0), reverse=True)
 
             return {"range": rng, "buckets": tr["buckets"], "step": tr["step"], "routes": tr["routes"],
                     "split": split, "steps": step_rows[:30], "runs": runs, "harness": h, "notes": notes}
@@ -1272,7 +1292,8 @@ class Backend:
         rows = await self.lf_metrics(since, until, ["name", "providedModelName"], [("count", "count"), ("totalCost", "sum"), ("totalTokens", "sum")],
                                      filters=[{"column": "sessionId", "operator": "=", "value": run_id, "type": "string"}])
         return [{"name": r.get("name") or "(unnamed)", "route": self.route_of(r.get("providedModelName")),
-                 "calls": num(r.get("count_count")), "cost": num(r.get("sum_totalCost")), "tokens": num(r.get("sum_totalTokens"))}
+                 "calls": run_metric(r.get("count_count")), "cost": run_metric(r.get("sum_totalCost")),
+                 "tokens": run_metric(r.get("sum_totalTokens"))}
                 for r in rows]
 
     async def run_row(self, run_id: str) -> tuple[dict | None, list[dict]]:
@@ -1291,16 +1312,16 @@ class Backend:
         steps: list[dict] = []
         start, end = run["started_at"] or 0, run["ended_at"] or time.time()
         try:
-            agg: dict[str, dict] = {}
+            agg = defaultdict(list)
             for r in await self.run_step_rows(run_id, start - 300, end + 300):
-                a = agg.setdefault(r["name"], {"name": r["name"], "route": r["route"], "calls": 0.0, "cost": 0.0, "tokens": 0.0})
-                for k in ("calls", "cost", "tokens"):
-                    a[k] += r[k]
-            steps = sorted(agg.values(), key=lambda x: -x["cost"])
+                agg[r["name"], r["route"]].append(r)
+            steps = [{"name": name, "route": route, **run_totals(rows)} for (name, route), rows in agg.items()]
+            steps.sort(key=lambda s: s["cost"] or 0, reverse=True)
         except Exception as e:  # noqa: BLE001
             notes.append(f"Per-step spend unavailable: {err_text(e)}")
         verdicts = self._with_lab(await self.verdict_rows(run_id=run_id))
-        cost = sum(s["cost"] for s in steps)
+        totals = run_totals(steps)
+        cost = totals["cost"]
         lab_t, twin = self.lab.target_of(run.get("target"))
         score = None
         if lab_t:
@@ -1313,8 +1334,8 @@ class Backend:
                 score["unscorable"] = [f for f in gt["findings"] if f["scope"] == "authz" and not f["matchable"]]
         findings = sum(1 for v in verdicts if v["finding"])
         return {
-            "run": {**clean(run), "cost": cost, "calls": sum(s["calls"] for s in steps), "findings": findings,
-                    "cost_per_finding": (cost / findings) if findings and cost else None,
+            "run": {**clean(run), **totals, "findings": findings,
+                    "cost_per_finding": cost / findings if findings and cost is not None else None,
                     "session_link": f"{self.langfuse_ui}/project/{self.lf_project}/sessions/{quote(run_id, safe='')}"},
             "verdicts": verdicts, "steps": steps, "guardrails": guards, "score": score, "notes": notes,
         }

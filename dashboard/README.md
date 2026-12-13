@@ -58,6 +58,11 @@ from its Langfuse session, every verdict, guardrail events and, on lab targets,
 which ground-truth bugs it missed and where it raised false positives. The URL
 carries `run=<id>`, so it can be shared.
 
+The Flows list joins runs to the 200 highest-spend Langfuse sessions in the
+selected window. Open a tracked run to see its calls, tokens and spend by
+step and route, including five minutes on either side of the run. A dash
+means the metric was unavailable. A measured zero cost displays as `$0`.
+
 **Eval** selects runs by start time and includes all verdicts on those runs.
 Pending reviews keep a finished run out of recall and cost-per-bug summaries
 until its last decision is recorded. **Trends** counts findings by decision

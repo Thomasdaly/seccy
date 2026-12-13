@@ -272,7 +272,7 @@ class DemoBackend(Backend):
 
     async def session_rows(self, since, until):
         acc = self._agg(since, until, lambda o: self.session_of[o["trace_id"]])
-        rows = [{"session_id": k, "calls": a["calls"], "cost": a["cost"]} for k, a in acc.items()]
+        rows = [{"session_id": k, "calls": a["calls"], "tokens": a["tokens"], "cost": a["cost"]} for k, a in acc.items()]
         return sorted(rows, key=lambda r: -r["cost"])[:200]
 
     async def harness(self, since: float, until: float, step: int) -> dict:

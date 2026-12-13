@@ -214,6 +214,29 @@ def check_findings(page):
     expect(page).not_to_have_url(re.compile(r"[?&]run="))
 
 
+def check_touch(page):
+    page.locator("#nav-findings").tap()
+    panel = page.locator("#tab-findings")
+    review = panel.locator('[data-filter="review"]')
+    review.tap()
+    expect(panel.get_by_role("heading", name="Review queue")).to_be_visible()
+    rows = panel.locator(".row-action")
+    expect(rows.first).to_have_accessible_name(re.compile(r"View verdict \S+ · \w+ /"))
+    labels = rows.all_text_contents()
+    if len(labels) != len(set(labels)):
+        raise AssertionError("Verdict buttons must have distinct names")
+    rows.first.tap()
+    close = page.locator("#drawer-close")
+    expect(close).to_have_accessible_name(re.compile("Close Verdict "))
+    for target in (review, rows.first, close, panel.get_by_role("searchbox"), page.locator('label[for="range-7d"]')):
+        box = target.bounding_box()
+        if not box or round(min(box["width"], box["height"]), 2) < 44:
+            raise AssertionError(f"Small touch target {target}: {box}")
+    close.tap()
+    expect(page.locator("#drawer")).to_be_hidden()
+    check_layout(page, "findings", ".row-action")
+
+
 def check_browser(engine, url):
     errors = []
 
@@ -229,7 +252,7 @@ def check_browser(engine, url):
         print(engine.name, browser.version, flush=True)
         for width, theme in ((320, "light"), (390, "dark"), (1440, "light")):
             with browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme,
-                                     locale="en-US", service_workers="block") as context:
+                                     has_touch=width < 760, locale="en-US", service_workers="block") as context:
                 context.route("**/*", restrict)
                 page = context.new_page()
                 page.set_default_timeout(8000)
@@ -240,6 +263,8 @@ def check_browser(engine, url):
                     check_trends(page, url)
                     check_retry(page, url)
                     check_findings(page)
+                else:
+                    check_touch(page)
             if errors:
                 raise AssertionError(errors)
             print(f"  {width}px {theme} passed", flush=True)
