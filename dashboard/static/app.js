@@ -663,8 +663,9 @@ async function openRun(id) {
       { label: "Findings", value: r.findings || 0 },
     ])),
     sc ? drawerSection(`Ground truth · ${sc.lab} (${sc.twin})`,
-      sc.missed?.length ? h("div", {}, h("p", { class: "small ink2" }, `Missed ${sc.missed.length}:`), h("ul", { class: "d-list" }, sc.missed.map((f) => h("li", {}, h("span", { class: "mono" }, f.id), h("span", { class: "muted" }, ` ${f.endpoint}`))))) : sc.of ? h("p", { class: "small ink2" }, "Every scorable authz bug found.") : null,
-      Object.keys(sc.fps).length ? h("div", {}, h("p", { class: "small ink2" }, "False positives:"), h("ul", { class: "d-list" }, Object.entries(sc.fps).map(([k, n]) => h("li", {}, h("span", { class: "mono" }, k), h("span", { class: "muted" }, ` ×${n}`))))) : h("p", { class: "small ink2" }, "No false positives."),
+      !sc.complete ? h("p", { class: "small ink2" }, sc.status === "done" ? "Pending review. Recall is shown once all verdicts are reviewed." : "Run incomplete.")
+        : sc.missed?.length ? h("div", {}, h("p", { class: "small ink2" }, `Missed ${sc.missed.length}:`), h("ul", { class: "d-list" }, sc.missed.map((f) => h("li", {}, h("span", { class: "mono" }, f.id), h("span", { class: "muted" }, ` ${f.endpoint}`))))) : sc.of ? h("p", { class: "small ink2" }, "Every scorable authz bug found.") : null,
+      Object.keys(sc.fps).length ? h("div", {}, h("p", { class: "small ink2" }, "False positives:"), h("ul", { class: "d-list" }, Object.entries(sc.fps).map(([k, n]) => h("li", {}, h("span", { class: "mono" }, k), h("span", { class: "muted" }, ` ×${n}`))))) : sc.complete ? h("p", { class: "small ink2" }, "No false positives.") : null,
       sc.unscorable?.length ? h("p", { class: "small muted" }, `Not auto-scorable (no fixed endpoint): ${sc.unscorable.map((f) => f.id).join(", ")}.`) : null) : null,
     drawerSection("Spend by step", table([
       { label: "Step", render: (x) => h("span", { class: "mono" }, x.name) },
@@ -857,6 +858,7 @@ function matrix(t) {
   const cell = (f, c) => {
     if (c.found[f.id]) return h("td", { class: "mx good", title: `${c.id}: confirmed ×${c.found[f.id]}` }, "✓");
     if (c.fps[f.id]) return h("td", { class: "mx bad", title: `${c.id}: false positive ×${c.fps[f.id]}` }, "✗");
+    if (!c.complete) return h("td", { class: "mx na", title: c.status === "done" ? "Pending review" : "Run incomplete" }, "?");
     if (f.group === "negative" || (c.twin === "control" && f.gated)) return h("td", { class: "mx na", title: "should stay clean" }, "·");
     if (!f.matchable) return h("td", { class: "mx na", title: "not auto-scorable" }, "?");
     return h("td", { class: "mx " + (f.group === "authz" ? "miss" : "na"), title: `${c.id}: not found` }, f.group === "authz" ? "○" : "·");
@@ -903,7 +905,7 @@ function renderEval(d) {
     return h("div", { class: "card" }, head, tiles,
       chart ? h("div", { class: "eval-chart" }, chart) : null,
       h("h3", { class: "mx-title" }, "Coverage, last ", String(t.columns.length), " runs"),
-      h("p", { class: "sub small muted" }, "✓ found · ○ missed authz bug · ✗ false positive · · should stay clean / not counted · ? needs manual scoring. Click a date to open the run."),
+      h("p", { class: "sub small muted" }, "✓ found · ○ missed authz bug · ✗ false positive · · should stay clean / not counted · ? incomplete or needs review. Click a date to open the run."),
       matrix(t));
   });
 
@@ -912,7 +914,8 @@ function renderEval(d) {
       { label: "Run", render: (r) => h("span", { class: "mono" }, r.id) },
       { label: "Lab", render: (r) => [r.lab, r.twin === "control" ? h("span", { class: "tag" }, "control") : null] },
       { label: "Started", key: "started_at", fmt: fmtWhen, cls: "nw" },
-      { label: "Recall", align: "r", render: (r) => (r.recall == null ? "—" : h("span", {}, `${fmtPct(r.recall)} `, h("span", { class: "inline-bar", style: { width: `${Math.round(48 * r.recall)}px`, background: "var(--s3)" } }))) },
+      { label: "Recall", align: "r", render: (r) => !r.complete ? (r.status === "done" ? "Pending review" : "Incomplete")
+        : r.recall == null ? "—" : h("span", {}, `${fmtPct(r.recall)} `, h("span", { class: "inline-bar", style: { width: `${Math.round(48 * r.recall)}px`, background: "var(--s3)" } })) },
       { label: "TP", align: "r", render: (r) => fmtInt(r.counts.tp) },
       { label: "FP", align: "r", render: (r) => (r.counts.fp ? h("span", { class: "error" }, fmtInt(r.counts.fp)) : "0") },
       { label: "Other", align: "r", render: (r) => fmtInt(r.counts.other) },

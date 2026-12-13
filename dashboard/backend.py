@@ -229,20 +229,23 @@ from harness.runs r where r.started_at >= %(since)s
 order by r.started_at desc limit %(limit)s
 """
 
-FINDINGS_TS_SQL = f"""
-select extract(epoch from judged_at)::float as t from harness.verdicts
-where judged_at >= %(since)s and label = 'confirmed' and {HAS_EVIDENCE} and not is_duplicate
-limit 20000
+FINDING_COUNTS_SQL = f"""
+select floor(extract(epoch from (judged_at - %(since)s)) / %(step)s)::int as bucket,
+       count(*) as n
+from harness.verdicts
+where judged_at >= %(since)s and judged_at < %(until)s
+  and label = 'confirmed' and {HAS_EVIDENCE} and not is_duplicate
+group by 1
 """
 
-GUARD_TS_SQL = """
-select extract(epoch from ts)::float as t, kind from harness.guardrail_events
-where ts >= %(since)s limit 20000
+GUARD_COUNTS_SQL = """
+select kind, count(*) as n from harness.guardrail_events
+where ts >= %(since)s and ts < %(until)s group by kind
 """
 
 GUARD_RECENT_SQL = """
 select extract(epoch from ts)::float as t, kind, host, detail, run_id from harness.guardrail_events
-where ts >= %(since)s order by ts desc limit 25
+where ts >= %(since)s and ts < %(until)s order by ts desc, id desc limit 25
 """
 
 KILL_SQL = """
@@ -271,8 +274,24 @@ EXCHANGE_COLUMNS = "status_code, request_blob, response_blob"
 VERDICTS_SQL = (
     f"select {VERDICTS_COLUMNS}, e.status_code, e.request_blob, e.response_blob {VERDICTS_FROM} "
     + VERDICTS_EXCHANGE.format(columns=EXCHANGE_COLUMNS)
-    + "where {where} order by {order} limit 5000"
+    + "where o.run_id = %(id)s order by v.judged_at desc, v.id desc"
 )
+
+# Select runs by start time. Every pending review on those runs affects completion,
+# even when its timestamp falls outside the chart window.
+EVAL_RUNS_SQL = """
+select id, target, status, extract(epoch from started_at)::float as started_at,
+       extract(epoch from ended_at)::float as ended_at
+from harness.runs where started_at >= %(since)s
+order by started_at desc, id
+"""
+EVAL_VERDICTS_SQL = f"""
+select o.run_id, o.method, o.path, v.label,
+       count(*) filter (where {HAS_EVIDENCE}) as evidenced_count
+{VERDICTS_FROM}
+where r.started_at >= %(since)s and v.label in ('needs_review', 'confirmed')
+group by o.run_id, o.method, o.path, v.label
+"""
 
 FINDINGS_PAGE_SIZE = 50
 RANGE_VERDICTS = "v.judged_at >= %(since)s and v.label in ('confirmed', 'needs_review')"
@@ -955,44 +974,48 @@ class Backend:
             await conn.close()
             raise
 
-    async def harness(self, since: float) -> dict:
-        async def fetch():
-            if not self.db_url:
-                return {"available": False, "error": "DASHBOARD_DATABASE_URL not set."}
-            try:
-                async with await self._db() as c:
-                    ok = (await (await c.execute("select to_regclass('harness.verdicts') is not null as ok")).fetchone())["ok"]
-                    if not ok:
-                        return {"available": False, "error": "Harness schema missing. Apply db/harness.sql (setup-2060.sh does it)."}
-                    p = {"since": datetime.fromtimestamp(since, timezone.utc)}
+    async def harness(self, since: float, until: float, step: int) -> dict:
+        if not self.db_url:
+            return {"available": False, "error": "DASHBOARD_DATABASE_URL not set."}
+        try:
+            async with await self._db(repeatable_read=True) as c:
+                ok = (await (await c.execute("select to_regclass('harness.verdicts') is not null as ok")).fetchone())["ok"]
+                if not ok:
+                    return {"available": False, "error": "Harness schema missing. Apply db/harness.sql (setup-2060.sh does it)."}
+                p = {"since": datetime.fromtimestamp(since, timezone.utc),
+                     "until": datetime.fromtimestamp(until, timezone.utc), "step": step}
 
-                    async def rows(q: str, params=p) -> list[dict]:
-                        return await (await c.execute(q, params)).fetchall()
-                    funnel = (await rows(FUNNEL_SQL))[0]
-                    findings = [r["t"] for r in await rows(FINDINGS_TS_SQL)]
-                    guard_ts = [(r["t"], r["kind"]) for r in await rows(GUARD_TS_SQL)]
-                    recent = await rows(GUARD_RECENT_SQL)
-                    has_guardrails = await rows(
-                        "select has_schema_privilege(to_regnamespace('harness_guardrails'), 'USAGE') as allowed",
-                        None,
-                    )
-                    kill = await rows(KILL_SQL, None) if has_guardrails[0]["allowed"] else []
-                    runs = await rows(RUNS_SQL, {**p, "limit": 50})
-            except psycopg.Error as e:
-                return {"available": False, "error": f"Postgres: {err_text(e)}"}
-            return {
-                "available": True, "funnel": {k: int(v or 0) for k, v in funnel.items()},
-                "findings_ts": findings,
-                "guardrails": {"by_kind": dict(Counter(k for _, k in guard_ts)), "ts": guard_ts, "recent": recent},
-                "kill_switch": ({"state": "engaged" if kill[0]["stopped"] else "released",
-                                 "at": kill[0]["checked_at"]} if kill else None),
-                "runs": runs,
-            }
-        return await self.cache.get(("harness", since), 30, fetch)
+                async def rows(q: str, params=p) -> list[dict]:
+                    return await (await c.execute(q, params)).fetchall()
+                funnel = (await rows(FUNNEL_SQL))[0]
+                findings = {r["bucket"]: r["n"] for r in await rows(FINDING_COUNTS_SQL)}
+                guards = {r["kind"]: r["n"] for r in await rows(GUARD_COUNTS_SQL)}
+                recent = await rows(GUARD_RECENT_SQL)
+                has_guardrails = await rows(
+                    "select has_schema_privilege(to_regnamespace('harness_guardrails'), 'USAGE') as allowed",
+                    None,
+                )
+                kill = await rows(KILL_SQL, None) if has_guardrails[0]["allowed"] else []
+                runs = await rows(RUNS_SQL, {**p, "limit": 50})
+        except psycopg.Error as e:
+            return {"available": False, "error": f"Postgres: {err_text(e)}"}
+        return {
+            "available": True, "funnel": {k: int(v or 0) for k, v in funnel.items()},
+            "finding_counts": findings,
+            "guardrails": {"by_kind": guards, "ts": None, "recent": recent},
+            "kill_switch": ({"state": "engaged" if kill[0]["stopped"] else "released",
+                             "at": kill[0]["checked_at"]} if kill else None),
+            "runs": runs,
+        }
 
     # ---- aggregations --------------------------------------------------------
 
     async def trends(self, rng: str) -> dict:
+        trends, _ = await self._trend_snapshot(rng)
+        return trends
+
+    async def _trend_snapshot(self, rng: str) -> tuple[dict, dict]:
+        """Share one window and database snapshot between Trends and Flows."""
         async def build():
             now = time.time()
             starts, step = make_buckets(rng, now)
@@ -1033,12 +1056,9 @@ class Backend:
             except Exception as e:  # noqa: BLE001
                 notes.append(f"Langfuse metrics unavailable: {err_text(e)}")
 
-            h = await self.harness(since)
-            findings = [0] * n
-            for t in h.get("findings_ts", []) if h.get("available") else []:
-                i = idx(t)
-                if i is not None:
-                    findings[i] += 1
+            h = await self.harness(since, now, step)
+            counts = h.get("finding_counts", {})
+            findings = [counts.get(i, 0) for i in range(n)]
             tot = lambda m: sum(sum(v) for v in m.values())  # noqa: E731
             n_calls, n_err, total_cost, n_find = tot(calls), tot(errors), tot(cost), sum(findings)
             return {
@@ -1053,12 +1073,12 @@ class Backend:
                     "cost_per_finding": (total_cost / n_find) if n_find else None,
                 },
                 "notes": notes,
-            }
+            }, {key: value for key, value in h.items() if key != "finding_counts"}
         return await self.cache.get(("trends", rng, make_buckets(rng)[0][0]), 30, build)
 
     async def flows(self, rng: str) -> dict:
         async def build():
-            tr = await self.trends(rng)
+            tr, h = await self._trend_snapshot(rng)
             since, now = tr["window"]["start"], tr["window"]["end"]
             notes = list(tr["notes"])
             split = {r: {"calls": sum(tr["calls"][r]), "tokens": sum(tr["tokens"][r]), "cost": sum(tr["cost"][r])}
@@ -1087,7 +1107,6 @@ class Backend:
                           "routes": dict(s["routes"])} for s in steps.values()]
             step_rows.sort(key=lambda s: (-s["cost"], -s["calls"]))
 
-            h = await self.harness(since)
             runs, seen = [], set()
             for r in h.get("runs", []) if h.get("available") else []:
                 s = sessions.get(r["id"], {})
@@ -1102,35 +1121,16 @@ class Backend:
                              "findings": None, "calls": s["calls"], "cost": s["cost"], "cost_per_finding": None})
             runs.sort(key=lambda r: (r["tracked"], r["started_at"] or 0, r["cost"]), reverse=True)
 
-            harness = {k: v for k, v in h.items() if k != "findings_ts"}
-            if h.get("available"):
-                harness["guardrails"] = {**h["guardrails"], "ts": None}
             return {"range": rng, "buckets": tr["buckets"], "step": tr["step"], "routes": tr["routes"],
-                    "split": split, "steps": step_rows[:30], "runs": runs, "harness": harness, "notes": notes}
+                    "split": split, "steps": step_rows[:30], "runs": runs, "harness": h, "notes": notes}
         return await self.cache.get(("flows", rng, make_buckets(rng)[0][0]), 30, build)
-
-        # ---- raw -----------------------------------------------------------------
 
     # ---- findings / eval / run detail ----------------------------------------
 
-    async def verdict_rows(self, since: float | None = None, run_id: str | None = None,
-                           *, pending_only: bool = False) -> list[dict]:
-        """Read verdicts by date, for one run, or across the pending queue."""
-        async def fetch():
-            if not self.db_url:
-                raise ValueError("DASHBOARD_DATABASE_URL not set")
-            order = "v.judged_at desc, v.id desc"
-            if pending_only:
-                where, params = "v.label = 'needs_review'", {}
-                order = "v.judged_at, v.id"
-            elif run_id is not None:
-                where, params = "o.run_id = %(id)s", {"id": run_id}
-            else:
-                where = RANGE_VERDICTS
-                params = {"since": datetime.fromtimestamp(since or 0, timezone.utc)}
-            async with await self._db() as c:
-                return await (await c.execute(VERDICTS_SQL.format(where=where, order=order), params)).fetchall()
-        return await self.cache.get(("verdicts", since, run_id, pending_only), 30, fetch)
+    async def verdict_rows(self, run_id: str) -> list[dict]:
+        """Only the run drawer needs full verdict and exchange details."""
+        async with await self._db() as c:
+            return await (await c.execute(VERDICTS_SQL, {"id": run_id})).fetchall()
 
     def _with_lab(self, rows: list[dict], lab: LabIndex | None = None) -> list[dict]:
         lab = self.lab if lab is None else lab
@@ -1255,16 +1255,18 @@ class Backend:
             spend = {row["session_id"]: row for row in await self.session_rows(since, time.time())}
         except Exception as exc:
             notes.append(f"Eval spend unavailable: {err_text(exc)}")
+        runs, verdicts = await self.eval_rows(since)
         runs = [{**r, "cost": (spend.get(r["id"]) or {}).get("cost"), "calls": (spend.get(r["id"]) or {}).get("calls")}
-                for r in await self.run_rows(since, 1000)]
-        out = lab.score(runs, await self.verdict_rows(since))
+                for r in runs]
+        out = lab.score(runs, verdicts)
         return {**out, "range": rng, "notes": notes}
 
-    async def run_rows(self, since: float, limit: int) -> list[dict]:
-        async def fetch():
-            async with await self._db() as c:
-                return await (await c.execute(RUNS_SQL, {"since": datetime.fromtimestamp(since, timezone.utc), "limit": limit})).fetchall()
-        return await self.cache.get(("run_rows", since, limit), 30, fetch)
+    async def eval_rows(self, since: float) -> tuple[list[dict], list[dict]]:
+        params = {"since": datetime.fromtimestamp(since, timezone.utc)}
+        async with await self._db(repeatable_read=True) as c:
+            runs = await (await c.execute(EVAL_RUNS_SQL, params)).fetchall()
+            verdicts = await (await c.execute(EVAL_VERDICTS_SQL, params)).fetchall()
+        return runs, verdicts
 
     async def run_step_rows(self, run_id: str, since: float, until: float) -> list[dict]:
         rows = await self.lf_metrics(since, until, ["name", "providedModelName"], [("count", "count"), ("totalCost", "sum"), ("totalTokens", "sum")],

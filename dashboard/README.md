@@ -58,6 +58,13 @@ from its Langfuse session, every verdict, guardrail events and, on lab targets,
 which ground-truth bugs it missed and where it raised false positives. The URL
 carries `run=<id>`, so it can be shared.
 
+**Eval** selects runs by start time and includes all verdicts on those runs.
+Pending reviews keep a finished run out of recall and cost-per-bug summaries
+until its last decision is recorded. **Trends** counts findings by decision
+time. **Flows** counts guardrail events by event time. Both include the start
+of the displayed window and exclude its end. The recent events table shows
+the latest 25 events while the totals cover the full window.
+
 ## Orchestrator contract
 
 The dashboard reads the upstream services. The Flows view relies on this data:

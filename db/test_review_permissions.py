@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from harness.store import FindingsDB
 
@@ -167,13 +167,25 @@ class ReviewPermissionsTests(unittest.TestCase):
         self.assertEqual(row.stdout.strip(), "confirmed|")
         self.assertTrue(self.pending_verdict())
 
-    def test_dashboard_pages_and_exports_the_same_read_only_selection(self):
+    def dashboard_backend(self):
         dashboard_dir = str(SCHEMA.parent.parent / "dashboard")
         with patch.object(sys, "path", [dashboard_dir, *sys.path]):
             from backend import Backend
 
         lab_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (lab_dir / "fixture.yaml").write_text("target: {name: fixture}\nnegatives: [GET /synthetic]\n", encoding="utf-8")
+        (lab_dir / "fixture.yaml").write_text(
+            "target: {name: fixture}\nnegatives: [GET /synthetic]\n"
+            "findings:\n  - {id: synthetic-hit, endpoint: GET /positive, scope: authz}\n",
+            encoding="utf-8",
+        )
+        settings = {**self.env, "DASHBOARD_DATABASE_URL": f"host={self.socket} dbname=postgres user=dashboard_ro",
+                    "LAB_GROUND_TRUTH": str(lab_dir)}
+        with patch.dict(os.environ, settings, clear=True):
+            backend = Backend()
+        backend.lf_metrics = AsyncMock(return_value=[])
+        return backend
+
+    def test_dashboard_pages_and_exports_the_same_read_only_selection(self):
         self.sql("""
             insert into harness.runs (id, target) values ('dashboard-fixture', 'fixture');
             insert into harness.operations (run_id, method, path) values ('dashboard-fixture', 'GET', '/synthetic');
@@ -190,7 +202,7 @@ class ReviewPermissionsTests(unittest.TestCase):
         self.addCleanup(self.sql, "delete from harness.runs where id = 'dashboard-fixture'")
 
         async def check_dashboard():
-            backend = Backend()
+            backend = self.dashboard_backend()
             try:
                 page = await backend.findings("7d", "fp", "FIXTURE-NEG-1", 101)
                 self.assertEqual((page["matched"], page["page"], page["pages"]), (5005, 101, 101))
@@ -228,10 +240,134 @@ class ReviewPermissionsTests(unittest.TestCase):
             finally:
                 await backend.close()
 
-        settings = {**self.env, "DASHBOARD_DATABASE_URL": f"host={self.socket} dbname=postgres user=dashboard_ro",
-                    "LAB_GROUND_TRUTH": str(lab_dir)}
-        with patch.dict(os.environ, settings, clear=True):
-            asyncio.run(check_dashboard())
+        asyncio.run(check_dashboard())
+
+    def test_eval_and_run_detail_keep_older_pending_verdicts(self):
+        self.sql("""
+            insert into harness.runs (id, target, status) values ('large-run', 'fixture', 'done');
+            insert into harness.operations (run_id, method, path) values ('large-run', 'GET', '/synthetic');
+            insert into harness.probes (op_id) select id from harness.operations where run_id = 'large-run';
+        """)
+        self.addCleanup(self.sql, "delete from harness.runs where id = 'large-run'")
+        probe = self.sql("select p.id from harness.probes p join harness.operations o on o.id = p.op_id "
+                         "where o.run_id = 'large-run'").stdout.strip()
+        self.sql(f"""
+            insert into harness.verdicts (probe_id, label, judged_at, evidence_ref) values
+              ({probe}, 'needs_review', now() - interval '1 hour', null),
+              ({probe}, 'confirmed', now(), '  '),
+              ({probe}, 'rejected', now(), 'ignored.json');
+            insert into harness.verdicts (probe_id, label, evidence_ref)
+              select {probe}, 'confirmed', 'synthetic.json' from generate_series(1, 5001);
+        """)
+
+        async def check():
+            backend = self.dashboard_backend()
+            try:
+                result = await backend.eval_scores("7d")
+                detail = await backend.run_detail("large-run")
+                for view, score in (("eval", result["runs"][0]), ("detail", detail["score"])):
+                    with self.subTest(view=view):
+                        self.assertFalse(score["complete"])
+                        self.assertIsNone(score["recall"])
+                        self.assertEqual(score["counts"]["fp"], 5001)
+                        self.assertEqual(score["fps"], {"fixture-neg-1": 5001})
+                self.assertEqual(detail["run"]["findings"], 5001)
+                self.assertEqual(len(detail["verdicts"]), 5004)
+                self.assertEqual(detail["verdicts"][-1]["label"], "needs_review")
+
+                self.sql(f"update harness.verdicts set label = 'rejected' where probe_id = {probe} "
+                         "and label = 'needs_review'")
+                closed = (await backend.eval_scores("7d"))["runs"][0]
+                self.assertTrue(closed["complete"])
+                self.assertEqual(closed["recall"], 0)
+            finally:
+                await backend.close()
+
+        asyncio.run(check())
+
+    def test_eval_keeps_older_runs_and_counts_distinct_hits(self):
+        self.sql("""
+            insert into harness.runs (id, target, status, started_at)
+              values ('older-run', 'fixture', 'done', now() - interval '1 day');
+            insert into harness.runs (id, target)
+              select 'newer-run-' || i, 'other' from generate_series(1, 1000) i;
+            insert into harness.operations (run_id, method, path) values ('older-run', 'GET', '/positive');
+            insert into harness.probes (op_id) select id from harness.operations where run_id = 'older-run';
+            insert into harness.verdicts (probe_id, label, evidence_ref)
+              select p.id, 'confirmed', 'synthetic.json'
+              from harness.probes p join harness.operations o on o.id = p.op_id
+              cross join generate_series(1, 3) where o.run_id = 'older-run';
+        """)
+        self.addCleanup(self.sql, "delete from harness.runs where id = 'older-run' or id like 'newer-run-%'")
+
+        async def check():
+            backend = self.dashboard_backend()
+            try:
+                backend.session_rows = AsyncMock(return_value=[{"session_id": "older-run", "cost": 6, "calls": 1}])
+                result = await backend.eval_scores("7d")
+                self.assertEqual([r["id"] for r in result["runs"]], ["older-run"])
+                score = result["runs"][0]
+                self.assertEqual(score["found"], {"synthetic-hit": 3})
+                self.assertEqual(score["counts"]["tp"], 3)
+                self.assertEqual((score["hit"], score["of"], score["recall"]), (1, 1, 1))
+                self.assertEqual(score["cost_per_bug"], 6)
+            finally:
+                await backend.close()
+
+        asyncio.run(check())
+
+    def test_dashboard_counts_the_entire_time_window(self):
+        # A fixed clock keeps the first and last buckets independent of the test date.
+        now = 1_100_000_123
+        start = now - now % 3600 - 23 * 3600
+        self.sql(f"""
+            insert into harness.runs (id, target) values ('large-window', 'fixture');
+            insert into harness.operations (run_id, method, path) values ('large-window', 'GET', '/synthetic');
+            insert into harness.probes (op_id) select id from harness.operations where run_id = 'large-window';
+            insert into harness.verdicts (probe_id, label, evidence_ref, judged_at, is_duplicate)
+              select p.id, 'confirmed', 'synthetic.json', to_timestamp(t), dup
+              from harness.probes p join harness.operations o on o.id = p.op_id
+              cross join (
+                select {start} as t, false as dup from generate_series(1, 20000)
+                union all values ({now - 1}, false), ({now}, false), ({start - 1}, false), ({start}, true)
+              ) times where o.run_id = 'large-window';
+            insert into harness.guardrail_events (run_id, kind, ts)
+              select 'large-window', 'scope_denied', to_timestamp({start}) from generate_series(1, 20001);
+            insert into harness.guardrail_events (run_id, kind, ts) values
+              ('large-window', 'rate_limited', to_timestamp({now - 1})),
+              ('large-window', 'kill_switch', to_timestamp({now})),
+              ('large-window', 'kill_switch', to_timestamp({start - 1}));
+        """)
+        self.addCleanup(self.sql, "delete from harness.runs where id = 'large-window'")
+        self.addCleanup(self.sql, "delete from harness.guardrail_events where run_id = 'large-window'")
+
+        async def check():
+            backend = self.dashboard_backend()
+            try:
+                backend.usage_rows = AsyncMock(return_value=[
+                    dict(ts=start, route="judge", calls=1, tokens=1, cost=10, p50=1, p95=1)])
+                with patch("backend.time.time", return_value=now):
+                    trends = await backend.trends("24h")
+                    guards = (await backend.flows("24h"))["harness"]["guardrails"]
+                with self.subTest(view="trends"):
+                    self.assertEqual(trends["findings"], [20000] + [0] * 22 + [1])
+                    self.assertEqual(trends["totals"]["findings"], 20001)
+                    self.assertAlmostEqual(trends["totals"]["cost_per_finding"], 10 / 20001)
+                with self.subTest(view="flows"):
+                    self.assertEqual(guards["by_kind"], {"scope_denied": 20001, "rate_limited": 1})
+                    self.assertEqual(len(guards["recent"]), 25)
+                    self.assertEqual(guards["recent"][0]["kind"], "rate_limited")
+                # Wider windows also include the one event just before the 24h window.
+                for period in ("7d", "30d", "90d"):
+                    with self.subTest(period=period), patch("backend.time.time", return_value=now):
+                        trends = await backend.trends(period)
+                        guards = (await backend.flows(period))["harness"]["guardrails"]
+                        self.assertEqual(trends["totals"]["findings"], 20002)
+                        self.assertEqual(guards["by_kind"], {"scope_denied": 20001, "rate_limited": 1, "kill_switch": 1})
+            finally:
+                await backend.close()
+
+        asyncio.run(check())
 
 
 if __name__ == "__main__":

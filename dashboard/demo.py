@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import random
 import time
-from collections import deque
+from collections import Counter, deque
 
 from backend import (
     FINDINGS_PAGE_SIZE, FINDINGS_SEARCH_FIELDS, GRANULARITY, HARNESS_TABLES, HISTORY_SAMPLES,
@@ -275,7 +275,7 @@ class DemoBackend(Backend):
         rows = [{"session_id": k, "calls": a["calls"], "cost": a["cost"]} for k, a in acc.items()]
         return sorted(rows, key=lambda r: -r["cost"])[:200]
 
-    async def harness(self, since: float, limit: int = 50) -> dict:
+    async def harness(self, since: float, until: float, step: int) -> dict:
         probes = {p["id"]: p for p in self.probes if p["created_at"] >= since}
         verdicts = [v for v in self.verdicts if v["probe_id"] in probes]
         conf = [v for v in verdicts if v["label"] == "confirmed"]
@@ -292,13 +292,13 @@ class DemoBackend(Backend):
             "rejected": sum(1 for v in verdicts if v["label"] == "rejected"),
             "needs_review": sum(1 for v in verdicts if v["label"] == "needs_review"),
         }
-        guards = [g for g in self.guards if g["ts"] >= since]
+        guards = [g for g in self.guards if since <= g["ts"] < until]
         by_kind: dict = {}
         for g in guards:
             by_kind[g["kind"]] = by_kind.get(g["kind"], 0) + 1
         kills = sorted((g for g in self.guards if g["kind"] == "kill_switch"), key=lambda g: -g["ts"])
         runs = []
-        for r in sorted((r for r in self.runs if r["started_at"] >= since), key=lambda r: -r["started_at"])[:limit]:
+        for r in sorted((r for r in self.runs if r["started_at"] >= since), key=lambda r: -r["started_at"])[:50]:
             ops = [o["id"] for o in self.ops if o["run_id"] == r["id"]]
             ops_set = set(ops)
             pr = {p["id"] for p in self.probes if p["op_id"] in ops_set}
@@ -306,8 +306,9 @@ class DemoBackend(Backend):
             runs.append({**r, "operations": len(ops), "probes": len(pr), "findings": f})
         return {
             "available": True, "funnel": funnel,
-            "findings_ts": [v["judged_at"] for v in conf if finding_key(v)],
-            "guardrails": {"by_kind": by_kind, "ts": [(g["ts"], g["kind"]) for g in guards],
+            "finding_counts": Counter(int((v["judged_at"] - since) // step) for v in self.verdicts
+                                      if since <= v["judged_at"] < until and finding_key(v)),
+            "guardrails": {"by_kind": by_kind, "ts": None,
                            "recent": [{"t": g["ts"], "kind": g["kind"], "host": g["host"], "detail": g["detail"], "run_id": g["run_id"]}
                                       for g in sorted(guards, key=lambda g: -g["ts"])[:25]]},
             "kill_switch": {"state": "engaged" if kills[0]["detail"].startswith("engag") else "released", "at": kills[0]["ts"]} if kills else None,
@@ -340,9 +341,8 @@ class DemoBackend(Backend):
                         "response_blob": e.get("response_blob")})
         return out
 
-    async def verdict_rows(self, since: float | None = None, run_id: str | None = None,
-                           *, pending_only: bool = False) -> list[dict]:
-        return self._verdict_rows(since, run_id, pending_only=pending_only)[:5000]
+    async def verdict_rows(self, run_id: str) -> list[dict]:
+        return self._verdict_rows(run_id=run_id)
 
     def _matching_findings(self, rng: str, filter_by: str, query: str, *, summary: bool):
         since = make_buckets(rng)[0][0]
@@ -398,8 +398,10 @@ class DemoBackend(Backend):
         for row in rows:
             yield row
 
-    async def run_rows(self, since: float, limit: int) -> list[dict]:
-        return (await self.harness(since, limit))["runs"]
+    async def eval_rows(self, since: float) -> tuple[list[dict], list[dict]]:
+        runs = [r for r in self.runs if r["started_at"] >= since]
+        ids = {r["id"] for r in runs}
+        return runs, [v for v in self._verdict_rows() if v["run_id"] in ids]
 
     async def run_row(self, run_id: str) -> tuple[dict | None, list[dict]]:
         r = self.run_by_id.get(run_id)

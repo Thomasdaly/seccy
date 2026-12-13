@@ -173,7 +173,7 @@ class LabIndex:
         """Per-run scores and a per-target coverage matrix.
 
         runs: rows with id, target, status, started_at, cost.
-        verdicts: confirmed + evidenced rows with run_id, method, path.
+        verdicts: individual verdicts or counts grouped by run, method, path and label.
         """
         by_run: dict[str, list[dict]] = {}
         for v in verdicts:
@@ -189,15 +189,20 @@ class LabIndex:
             rows = by_run.get(r["id"], [])
             has_pending = any(v["label"] == "needs_review" for v in rows)
             for v in rows:
-                if v["label"] != "confirmed" or not (v.get("evidence_ref") or "").strip():
+                if v["label"] != "confirmed":
+                    continue
+                count = v.get("evidenced_count")
+                if count is None:
+                    count = int(bool((v.get("evidence_ref") or "").strip()))
+                if not count:
                     continue
                 outcome, entry = t.classify(v["method"], v["path"], twin)
-                counts[outcome] += 1
+                counts[outcome] += count
                 key = entry["id"] if entry else f"{v['method']} {v['path']}"
                 if outcome in ("tp", "other"):
-                    found[key] = found.get(key, 0) + 1
+                    found[key] = found.get(key, 0) + count
                 elif outcome == "fp":
-                    fps[key] = fps.get(key, 0) + 1
+                    fps[key] = fps.get(key, 0) + count
             hit = [f["id"] for f in t.denominator if f["id"] in found]
             recall_applies = twin == "vulnerable" or any(not f["gated"] for f in t.denominator)
             denom = t.denominator if twin == "vulnerable" else [f for f in t.denominator if not f["gated"]]

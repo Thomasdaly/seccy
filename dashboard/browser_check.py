@@ -51,6 +51,13 @@ def sweep(page, url):
                          ("findings", ".row-action"), ("eval", ".matrix"), ("raw", ".row-action")):
         page.locator(f"#nav-{tab}").click()
         check_layout(page, tab, content)
+        if tab == "eval":
+            pending = page.locator("#tab-eval tr").filter(has_text="Pending review").first
+            pending.locator(".row-action").press("Enter")
+            expect(page.locator("#drawer-body")).to_contain_text("Pending review.")
+            expect(page.locator("#drawer-body")).not_to_contain_text("Missed ")
+            page.keyboard.press("Escape")
+            expect(page.locator("#drawer")).to_be_hidden()
     for source in ("traces", "tables", "qdrant", "sql"):
         button = page.locator(f'[data-raw="{source}"]')
         button.click()

@@ -68,7 +68,7 @@ class ReviewQueueTests(IsolatedAsyncioTestCase):
         ])
         backend.error_rows = AsyncMock(return_value=[])
         backend.route_totals = AsyncMock(return_value=[dict(route="judge", p95=10), dict(route="judge", p95=90)])
-        backend.harness = AsyncMock(return_value={"available": True, "findings_ts": [start, now, now + 1]})
+        backend.harness = AsyncMock(return_value={"available": True, "finding_counts": {0: 1}})
         with patch("backend.time.time", return_value=now):
             payload = await backend.trends("24h")
         self.assertEqual(payload["window"], {"start": start, "end": now})
@@ -76,6 +76,7 @@ class ReviewQueueTests(IsolatedAsyncioTestCase):
         self.assertEqual(payload["p95"]["judge"][0], 90)
         self.assertEqual(payload["totals"]["p95"]["judge"], 90)
         self.assertEqual(payload["totals"]["findings"], 1)
+        backend.harness.assert_awaited_once_with(start, now, 3600)
         backend.usage_rows.assert_awaited_once_with(start, now, "hour")
 
     async def test_health_restores_samples_and_source_incidents_after_restart(self):
