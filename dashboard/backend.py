@@ -14,10 +14,12 @@ import logging
 import math
 import os
 import shutil
+import sqlite3
 import time
 from collections import Counter, defaultdict, deque
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -27,8 +29,10 @@ import yaml
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row, tuple_row
+from psycopg.types.json import Jsonb
 
 from lab import LabIndex
+from health_history import DAY_SECONDS, incident_events, save_samples
 
 log = logging.getLogger("dashboard")
 
@@ -191,7 +195,9 @@ def load_config_routes(path: str) -> dict[str, str]:
 
 # --------------------------------------------------------------------------- SQL
 
-FUNNEL_SQL = """
+HAS_EVIDENCE = "coalesce(evidence_ref ~ '[^[:space:]]', false)"
+
+FUNNEL_SQL = f"""
 with p as (select * from harness.probes where created_at >= %(since)s),
      v as (select v.* from harness.verdicts v join p on p.id = v.probe_id)
 select
@@ -201,14 +207,14 @@ select
   (select count(*) from p where interesting) as interesting,
   (select count(distinct probe_id) from v) as judged,
   (select count(*) from v where label = 'confirmed') as confirmed,
-  (select count(*) from v where label = 'confirmed' and evidence_ref is not null) as evidenced,
-  (select count(*) from v where label = 'confirmed' and evidence_ref is not null and not is_duplicate) as unique_findings,
-  (select count(*) from v where label = 'confirmed' and evidence_ref is null) as confirmed_no_evidence,
+  (select count(*) from v where label = 'confirmed' and {HAS_EVIDENCE}) as evidenced,
+  (select count(*) from v where label = 'confirmed' and {HAS_EVIDENCE} and not is_duplicate) as unique_findings,
+  (select count(*) from v where label = 'confirmed' and not ({HAS_EVIDENCE})) as confirmed_no_evidence,
   (select count(*) from v where label = 'rejected') as rejected,
   (select count(*) from v where label = 'needs_review') as needs_review
 """
 
-RUNS_SQL = """
+RUNS_SQL = f"""
 select r.id, r.target, r.program, r.status,
   extract(epoch from r.started_at)::float as started_at,
   extract(epoch from r.ended_at)::float as ended_at,
@@ -217,15 +223,15 @@ select r.id, r.target, r.program, r.status,
      where o.run_id = r.id) as probes,
   (select count(*) from harness.verdicts v join harness.probes p on p.id = v.probe_id
      join harness.operations o on o.id = p.op_id
-     where o.run_id = r.id and v.label = 'confirmed' and v.evidence_ref is not null
+     where o.run_id = r.id and v.label = 'confirmed' and {HAS_EVIDENCE}
        and not v.is_duplicate) as findings
 from harness.runs r where r.started_at >= %(since)s
 order by r.started_at desc limit %(limit)s
 """
 
-FINDINGS_TS_SQL = """
+FINDINGS_TS_SQL = f"""
 select extract(epoch from judged_at)::float as t from harness.verdicts
-where judged_at >= %(since)s and label = 'confirmed' and evidence_ref is not null and not is_duplicate
+where judged_at >= %(since)s and label = 'confirmed' and {HAS_EVIDENCE} and not is_duplicate
 limit 20000
 """
 
@@ -245,21 +251,64 @@ from harness_guardrails.dispatch_policy where singleton
 """
 
 
-# Confirmed + needs-review verdicts with their operation, probe, run and latest exchange.
-VERDICTS_SQL = """
-select v.id, extract(epoch from v.judged_at)::float as judged_at, v.label, v.severity, v.is_duplicate,
+VERDICTS_COLUMNS = """
+v.id, extract(epoch from v.judged_at)::float as judged_at, v.label, v.severity, v.is_duplicate,
   to_jsonb(v)->>'reviewed_by' as reviewed_by,
   v.evidence_ref, v.trace_id, o.run_id, r.target, r.status as run_status, o.method, o.path,
-  p.id as probe_id, p.identity, p.tenant, p.role, p.intent,
-  e.status_code, e.request_blob, e.response_blob
+  p.id as probe_id, p.identity, p.tenant, p.role, p.intent
+"""
+VERDICTS_FROM = """
 from harness.verdicts v
 join harness.probes p on p.id = v.probe_id
 join harness.operations o on o.id = p.op_id
 left join harness.runs r on r.id = o.run_id
-left join lateral (select x.status_code, x.request_blob, x.response_blob from harness.exchanges x
+"""
+VERDICTS_EXCHANGE = """
+left join lateral (select {columns} from harness.exchanges x
                    where x.probe_id = p.id order by x.id desc limit 1) e on true
-where {where}
-order by {order} limit 5000
+"""
+EXCHANGE_COLUMNS = "status_code, request_blob, response_blob"
+VERDICTS_SQL = (
+    f"select {VERDICTS_COLUMNS}, e.status_code, e.request_blob, e.response_blob {VERDICTS_FROM} "
+    + VERDICTS_EXCHANGE.format(columns=EXCHANGE_COLUMNS)
+    + "where {where} order by {order} limit 5000"
+)
+
+FINDINGS_PAGE_SIZE = 50
+RANGE_VERDICTS = "v.judged_at >= %(since)s and v.label in ('confirmed', 'needs_review')"
+CONFIRMED = "v.label = 'confirmed'"
+IS_FINDING = f"{CONFIRMED} and {HAS_EVIDENCE} and not v.is_duplicate"
+LAB_CLASS = """
+select 1 from jsonb_to_recordset(%(lab)s) as gt(target text, method text, path text, outcome text, gt_id text)
+where gt.target = r.target and gt.method = o.method and gt.path = o.path
+"""
+FINDINGS_FILTERS = {
+    "findings": IS_FINDING,
+    "review": "v.label = 'needs_review'",
+    "noevidence": f"{CONFIRMED} and not ({HAS_EVIDENCE})",
+    "dups": f"{CONFIRMED} and v.is_duplicate",
+    "fp": f"{CONFIRMED} and exists ({LAB_CLASS} and gt.outcome = 'fp')",
+    "unmatched": f"{CONFIRMED} and exists ({LAB_CLASS} and gt.outcome = 'unmatched')",
+    "all": "true",
+}
+FINDINGS_SEARCH_FIELDS = ("id", "method", "path", "target", "run_id", "identity", "tenant", "role", "intent", "gt_id", "severity")
+_SEARCH_COLUMNS = ("v.id::text", "o.method", "o.path", "r.target", "o.run_id", "p.identity", "p.tenant", "p.role", "p.intent", "v.severity")
+FINDINGS_SEARCH = " or ".join(f"strpos(lower(left({c}, 600)), lower(%(query)s)) > 0" for c in _SEARCH_COLUMNS)
+
+FINDINGS_GROUPS_SQL = f"""
+select r.target, o.method, o.path, lower(coalesce(nullif(v.severity, ''), 'unrated')) as severity,
+       count(*) as count,
+       count(*) filter (where {IS_FINDING}) as findings,
+       count(*) filter (where not ({HAS_EVIDENCE})) as noevidence,
+       count(*) filter (where v.is_duplicate) as dups
+{VERDICTS_FROM}
+where v.judged_at >= %(since)s and {CONFIRMED}
+group by 1, 2, 3, 4
+"""
+
+FINDINGS_PENDING_SQL = """
+select count(*) as total, count(*) filter (where judged_at >= %(since)s) as in_range
+from harness.verdicts where label = 'needs_review'
 """
 
 RUN_SQL = """
@@ -283,7 +332,59 @@ where run_id = %(id)s order by ts desc limit 200
 
 def finding_key(v: dict) -> bool:
     """A finding is confirmed + evidenced + not a duplicate (db/harness.sql contract)."""
-    return v.get("label") == "confirmed" and bool(v.get("evidence_ref")) and not v.get("is_duplicate")
+    return v.get("label") == "confirmed" and has_evidence(v) and not v.get("is_duplicate")
+
+
+def has_evidence(v: dict) -> bool:
+    return bool((v.get("evidence_ref") or "").strip())
+
+
+def findings_summary(groups: list[dict], pending: dict) -> dict:
+    counts = {key: 0 for key in FINDINGS_FILTERS}
+    counts["review"], counts["all"] = pending["total"], pending["in_range"]
+    severity, endpoints = Counter(), Counter()
+    for group in groups:
+        counts["all"] += group["count"]
+        for key in ("findings", "noevidence", "dups"):
+            counts[key] += group[key]
+        if group["findings"]:
+            severity[group["severity"]] += group["findings"]
+            endpoints[(group["method"], group["path"])] += group["findings"]
+        if group.get("outcome") in ("fp", "unmatched"):
+            counts[group["outcome"]] += group["count"]
+    return {
+        "counts": counts, "severity": dict(severity),
+        "endpoints": [{"label": clean(f"{m} {p}", 600), "value": n} for (m, p), n in
+                      sorted(endpoints.items(), key=lambda item: (-item[1], item[0]))[:8]],
+        "totals": {"findings": counts["findings"], "needs_review": counts["review"],
+                   "no_evidence": counts["noevidence"], "duplicates": counts["dups"],
+                   "lab_fp": counts["fp"], "unmatched": counts["unmatched"]},
+    }
+
+
+def findings_page(page: int, matched: int) -> tuple[int, int]:
+    pages = max(1, (matched + FINDINGS_PAGE_SIZE - 1) // FINDINGS_PAGE_SIZE)
+    return min(page, pages), pages
+
+
+def findings_navigation(rows: list[dict], matched: int, offset: int) -> dict:
+    def cursor(row):
+        return f"{round(row['judged_at'] * 1_000_000)}:{row['id']}"
+
+    return {"first": offset + 1 if rows else 0, "last": offset + len(rows) if rows else 0,
+            "previous": cursor(rows[0]) if rows and offset else None,
+            "next": cursor(rows[-1]) if rows and offset + len(rows) < matched else None}
+
+
+def findings_boundary(cursor: str) -> dict:
+    stamp, verdict = map(int, cursor.split(":"))
+    try:
+        at = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=stamp)
+    except OverflowError as e:
+        raise ValueError("invalid verdict cursor") from e
+    if not 0 < verdict <= 2**63 - 1:
+        raise ValueError("invalid verdict cursor")
+    return {"cursor_at": at, "cursor_id": verdict}
 
 
 # --------------------------------------------------------------------------- backend
@@ -312,7 +413,13 @@ class Backend:
         self.http = httpx.AsyncClient(timeout=10, trust_env=False)
         self.routes: dict[str, str] = load_config_routes(_env("LITELLM_CONFIG", "litellm.config.yaml"))
         self.cache = TTLCache()
-        self.history: dict[str, deque] = defaultdict(lambda: deque(maxlen=HISTORY_SAMPLES))
+        self.history: dict[str, deque] = defaultdict(lambda: deque(maxlen=HISTORY_SAMPLES + 1))
+        self.health_statuses: dict[str, deque] = defaultdict(lambda: deque(maxlen=HISTORY_SAMPLES + 1))
+        self.health_db = Path(path) if not self.demo and (path := _env("DASHBOARD_HEALTH_DB")) else None
+        self.history_storage = "demo" if self.demo else "memory"
+        self._health_loaded = False
+        self._health_lock = asyncio.Lock()
+        self._unsaved_health: deque = deque()
         self.snapshot: dict | None = None
         self.budget_24h = opt_num(_env("DASHBOARD_BUDGET_24H_USD") or None)
         self.lab_dir = _env("LAB_GROUND_TRUTH", DEFAULT_LAB_DIR)
@@ -492,9 +599,17 @@ class Backend:
                 select current_setting('server_version') as version,
                        pg_database_size(current_database()) as size,
                        (select numbackends from pg_stat_database where datname = current_database()) as conns,
-                       current_setting('max_connections')::int as max_conns,
-                       to_regclass('harness.verdicts') is not null as harness
+                       current_setting('max_connections')::int as max_conns
             """)).fetchone()
+            try:
+                async with c.transaction():
+                    await c.execute(f"""
+                        select {VERDICTS_COLUMNS}, e.status_code, e.request_blob, e.response_blob
+                        {VERDICTS_FROM} {VERDICTS_EXCHANGE.format(columns=EXCHANGE_COLUMNS)} limit 0
+                    """)
+                r["harness"] = True
+            except psycopg.Error:
+                r["harness"] = False
         return dict(r)
 
     async def poll_once(self) -> None:
@@ -505,11 +620,44 @@ class Backend:
                 checks[name] = (lambda n=name: self._pipeline(n))
         results = await asyncio.gather(*(probe(n, f) for n, f in checks.items()))
         now = time.time()
-        for r in results:
-            self.history[r["name"]].append((now, r["ok"], r["ms"]))
+        await self._record_health(now, results)
         u = shutil.disk_usage("/")
         disk = {"total": u.total, "used": u.used, "free": u.free, "free_pct": round(100 * u.free / u.total, 1)}
         self.snapshot = {"at": now, "services": results, "disk": disk}
+
+    async def _record_health(self, now: float, results: list[dict]) -> None:
+        samples = [(now, r["name"], self._service_status(r)[0], r["ok"], r["ms"]) for r in results]
+        for r in results:
+            name, detail = r["name"], r.get("detail") or {}
+            if name == "langfuse":
+                available = r["ok"] and not detail.get("api_error")
+            elif name == "postgres":
+                available = r["ok"] and detail.get("harness", False)
+            else:
+                continue
+            samples.append((now, f"{name}-data", "good" if available else "critical", available, 0))
+        async with self._health_lock:
+            if self.health_db:
+                self._unsaved_health.extend(samples)
+                while self._unsaved_health and self._unsaved_health[0][0] < now - DAY_SECONDS:
+                    self._unsaved_health.popleft()
+                try:
+                    restored = await asyncio.to_thread(save_samples, self.health_db, now,
+                                                       list(self._unsaved_health), restore=not self._health_loaded)
+                    self._unsaved_health.clear()
+                    if not self._health_loaded:
+                        self.history.clear()
+                        self.health_statuses.clear()
+                        samples = restored
+                        self._health_loaded = True
+                    self.history_storage = "persistent"
+                except (OSError, sqlite3.Error):
+                    if self.history_storage != "unavailable":
+                        log.warning("Dashboard health history storage is unavailable")
+                    self.history_storage = "unavailable"
+            for at, name, status, ok, ms in samples:
+                self.history[name].append((at, ok, ms))
+                self.health_statuses[name].append((at, status))
 
     async def poll_forever(self) -> None:
         while True:
@@ -523,7 +671,7 @@ class Backend:
         start = now - n * step
         acc = [[0, 0, 0.0] for _ in range(n)]  # samples, up, ms sum
         for t, ok, ms in self.history[name]:
-            i = int((t - start) // step)
+            i = min(n - 1, int((t - start) // step)) if t <= now else n
             if 0 <= i < n:
                 acc[i][0] += 1
                 acc[i][1] += 1 if ok else 0
@@ -557,7 +705,7 @@ class Backend:
         now = snap["at"]
         services = []
         for s in snap["services"]:
-            hist = self.history[s["name"]]
+            hist = [(at, ok, ms) for at, ok, ms in self.history[s["name"]] if now - DAY_SECONDS <= at <= now]
             status, reasons = self._service_status(s)
             services.append({
                 **s, "status": status, "reasons": reasons,
@@ -566,6 +714,7 @@ class Backend:
                 "history": self._history_buckets(s["name"], now),
             })
         return {"at": now, "services": services, "disk": snap["disk"], "routes": self.route_table(),
+                "history_storage": self.history_storage, "incidents": incident_events(self.health_statuses, now),
                 "checks": await self._checks(services, snap["disk"])}
 
     async def _checks(self, services: list[dict], disk: dict) -> list[dict]:
@@ -789,12 +938,13 @@ class Backend:
 
         # ---- harness DB ----------------------------------------------------------
 
-    async def _db(self, row_factory=dict_row):
+    async def _db(self, row_factory=dict_row, *, repeatable_read: bool = False):
         conn = await psycopg.AsyncConnection.connect(
             self.db_url, connect_timeout=5, row_factory=row_factory,
         )
         try:
-            await conn.execute("set transaction read only")
+            await conn.execute("set transaction isolation level repeatable read, read only"
+                               if repeatable_read else "set transaction read only")
             cur = conn.cursor(row_factory=tuple_row)
             await cur.execute("select current_user = 'dashboard_ro'")
             row = await cur.fetchone()
@@ -844,14 +994,15 @@ class Backend:
 
     async def trends(self, rng: str) -> dict:
         async def build():
-            starts, step = make_buckets(rng)
-            since, n, now = starts[0], len(starts), time.time()
+            now = time.time()
+            starts, step = make_buckets(rng, now)
+            since, n = starts[0], len(starts)
             gran = GRANULARITY[step]
             order = self.route_order()
             notes: list[str] = []
 
             def idx(t: float | None) -> int | None:
-                if t is None:
+                if t is None or t >= now:
                     return None
                 i = int((t - since) // step)
                 return i if 0 <= i < n else None
@@ -892,6 +1043,7 @@ class Backend:
             n_calls, n_err, total_cost, n_find = tot(calls), tot(errors), tot(cost), sum(findings)
             return {
                 "range": rng, "step": step, "buckets": starts, "routes": order,
+                "window": {"start": since, "end": now}, "p95_basis": "max_model_p95",
                 "calls": calls, "tokens": tokens, "cost": cost, "errors": errors, "p50": p50, "p95": p95,
                 "findings": findings, "harness": h.get("available", False),
                 "totals": {
@@ -907,7 +1059,7 @@ class Backend:
     async def flows(self, rng: str) -> dict:
         async def build():
             tr = await self.trends(rng)
-            since, now = tr["buckets"][0], time.time()
+            since, now = tr["window"]["start"], tr["window"]["end"]
             notes = list(tr["notes"])
             split = {r: {"calls": sum(tr["calls"][r]), "tokens": sum(tr["tokens"][r]), "cost": sum(tr["cost"][r])}
                      for r in tr["routes"]}
@@ -974,14 +1126,14 @@ class Backend:
             elif run_id is not None:
                 where, params = "o.run_id = %(id)s", {"id": run_id}
             else:
-                where = "v.judged_at >= %(since)s and v.label in ('confirmed', 'needs_review')"
+                where = RANGE_VERDICTS
                 params = {"since": datetime.fromtimestamp(since or 0, timezone.utc)}
             async with await self._db() as c:
                 return await (await c.execute(VERDICTS_SQL.format(where=where, order=order), params)).fetchall()
         return await self.cache.get(("verdicts", since, run_id, pending_only), 30, fetch)
 
-    def _with_lab(self, rows: list[dict]) -> list[dict]:
-        lab = self.lab
+    def _with_lab(self, rows: list[dict], lab: LabIndex | None = None) -> list[dict]:
+        lab = self.lab if lab is None else lab
         out = []
         for v in rows:
             gt = lab.annotate(v)
@@ -990,24 +1142,102 @@ class Backend:
             out.append({**clean(v, 600), "finding": finding_key(v), "trace_link": self._lf_link(v.get("trace_id")), **gt})
         return out
 
-    async def findings(self, rng: str) -> dict:
-        since = make_buckets(rng)[0][0]
-        h = await self.harness(since)
-        if not h.get("available"):
-            return {"available": False, "error": h.get("error"), "rows": []}
-        rows = self._with_lab(await self.verdict_rows(since))
-        pending = self._with_lab(await self.verdict_rows(pending_only=True))
-        conf = [r for r in rows if r["label"] == "confirmed"]
-        sev = Counter((r.get("severity") or "unrated").lower() for r in conf if r["finding"])
-        return {
-            "available": True, "range": rng, "rows": rows, "pending_rows": pending,
-            "totals": {"findings": sum(1 for r in conf if r["finding"]), "needs_review": len(pending),
-                       "no_evidence": sum(1 for r in conf if not r.get("evidence_ref")),
-                       "duplicates": sum(1 for r in conf if r.get("is_duplicate")),
-                       "lab_fp": sum(1 for r in conf if r.get("outcome") == "fp"),
-                       "unmatched": sum(1 for r in conf if r.get("outcome") == "unmatched")},
-            "severity": dict(sev),
-        }
+    @staticmethod
+    async def _findings_query(c, since: float, filter_by: str, query: str, lab: LabIndex, summary: bool):
+        """Build one filter for counts, pages and exports. Classify grouped endpoint metadata once."""
+        review = filter_by == "review"
+        query = query.strip()
+        params = {"since": datetime.fromtimestamp(since, timezone.utc), "query": query}
+        groups = []
+        search_gt = not review and bool(query) and any(
+            query.lower() in entry["id"].lower()
+            for target in lab.targets.values() for entry in target.findings + target.negatives
+        )
+        need_lab = filter_by in ("fp", "unmatched") or search_gt
+        if summary or (need_lab and lab.targets):
+            groups = await (await c.execute(FINDINGS_GROUPS_SQL, params)).fetchall()
+            for group in groups:
+                group.update(lab.annotate(group))
+        if need_lab:
+            matched_endpoints = {(g["target"], g["method"], g["path"]): g for g in groups if g.get("outcome")}
+            fields = ("target", "method", "path", "outcome", "gt_id")
+            params["lab"] = Jsonb([{key: group[key] for key in fields} for group in matched_endpoints.values()])
+        where = FINDINGS_FILTERS[filter_by]
+        if not review:
+            where = f"{RANGE_VERDICTS} and ({where})"
+        if query:
+            search = FINDINGS_SEARCH
+            if search_gt:
+                search += f" or ({CONFIRMED} and exists ({LAB_CLASS} and strpos(lower(gt.gt_id), lower(%(query)s)) > 0))"
+            where += f" and ({search})"
+        summary_data = {}
+        if summary:
+            pending = await (await c.execute(FINDINGS_PENDING_SQL, params)).fetchone()
+            summary_data = findings_summary(groups, pending)
+        order = "v.judged_at, v.id" if review else "v.judged_at desc, v.id desc"
+        return where, order, params, summary_data
+
+    async def findings(self, rng: str, filter_by: str = "findings", query: str = "", page: int = 1,
+                       *, summary: bool = True, cursor: str | None = None, previous: bool = False) -> dict:
+        if not self.db_url:
+            return {"available": False, "error": "DASHBOARD_DATABASE_URL not set.", "rows": []}
+        since, lab = make_buckets(rng)[0][0], self.lab
+        async with await self._db(repeatable_read=True) as c:
+            if not (await (await c.execute("select to_regclass('harness.verdicts') is not null as ok")).fetchone())["ok"]:
+                return {"available": False, "error": "Harness schema missing. Apply db/harness.sql.", "rows": []}
+            where, order, params, summary_data = await self._findings_query(c, since, filter_by, query, lab, summary)
+            matched = (await (await c.execute(f"select count(*) as n {VERDICTS_FROM} where {where}", params)).fetchone())["n"]
+            page, pages = findings_page(page, matched)
+            offset = (page - 1) * FINDINGS_PAGE_SIZE
+            rows = []
+
+            async def select_page(condition, selection_order, skip, extra):
+                # Select the page before looking up its latest exchanges.
+                return await (await c.execute(f"""
+                    with selected as materialized (
+                        select v.id {VERDICTS_FROM} where {condition}
+                        order by {selection_order} limit %(limit)s offset %(offset)s
+                    )
+                    select {VERDICTS_COLUMNS}, e.status_code, e.request_blob, e.response_blob
+                    {VERDICTS_FROM} join selected on selected.id = v.id
+                    {VERDICTS_EXCHANGE.format(columns=EXCHANGE_COLUMNS)}
+                    order by {order}
+                    """, {**params, **extra, "limit": FINDINGS_PAGE_SIZE, "offset": skip})).fetchall()
+
+            if matched and cursor:
+                ascending = filter_by == "review"
+                after, before = (">", "<") if ascending else ("<", ">")
+                reverse_order = "v.judged_at desc, v.id desc" if ascending else "v.judged_at, v.id"
+                op = before if previous else after
+                boundary = "(v.judged_at, v.id) {op} (%(cursor_at)s, %(cursor_id)s)"
+                rows = await select_page(f"{where} and {boundary.format(op=op)}", reverse_order if previous else order,
+                                         0, findings_boundary(cursor))
+                if rows:
+                    condition = boundary.format(op=before)
+                    first_at = datetime.fromtimestamp(rows[0]["judged_at"], timezone.utc)
+                    params |= {"cursor_at": first_at, "cursor_id": rows[0]["id"]}
+                    offset = (await (await c.execute(f"select count(*) as n {VERDICTS_FROM} where {where} and {condition}",
+                                                    params)).fetchone())["n"]
+            if matched and not rows:
+                rows = await select_page(where, order, offset, {})
+        navigation = findings_navigation(rows, matched, offset)
+        return {"available": True, "range": rng, "rows": self._with_lab(rows, lab), "matched": matched, **navigation,
+                "page": page, "pages": pages, **summary_data}
+
+    async def export_findings(self, rng: str, filter_by: str, query: str):
+        if not self.db_url:
+            raise RuntimeError("DASHBOARD_DATABASE_URL not set.")
+        since, lab = make_buckets(rng)[0][0], self.lab
+        async with await self._db(repeatable_read=True) as c:
+            where, order, params, _ = await self._findings_query(c, since, filter_by, query, lab, False)
+            async with c.cursor("dashboard_findings_export") as cur:
+                await cur.execute(f"""
+                    select {VERDICTS_COLUMNS}, e.status_code {VERDICTS_FROM}
+                    {VERDICTS_EXCHANGE.format(columns='status_code')} where {where} order by {order}
+                    """, params)
+                while rows := await cur.fetchmany(250):
+                    for row in self._with_lab(rows, lab):
+                        yield row
 
     async def eval_scores(self, rng: str) -> dict:
         lab = self.lab

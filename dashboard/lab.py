@@ -143,8 +143,11 @@ class LabIndex:
         raw = str(run_target or "").strip().lower()
         if not raw:
             return None, None
-        u = urlsplit(raw if "://" in raw else f"//{raw}")
-        host, port = (u.hostname or raw), u.port
+        try:
+            u = urlsplit(raw if "://" in raw else f"//{raw}")
+            host, port = (u.hostname or raw), u.port
+        except ValueError:
+            return None, None
         for t in self.targets.values():
             for twin, url in (("control", t.control_url), ("vulnerable", t.base_url)):
                 if not url:
@@ -186,7 +189,7 @@ class LabIndex:
             rows = by_run.get(r["id"], [])
             has_pending = any(v["label"] == "needs_review" for v in rows)
             for v in rows:
-                if v["label"] != "confirmed" or not v.get("evidence_ref"):
+                if v["label"] != "confirmed" or not (v.get("evidence_ref") or "").strip():
                     continue
                 outcome, entry = t.classify(v["method"], v["path"], twin)
                 counts[outcome] += 1

@@ -8,20 +8,25 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import csv
+import io
 import logging
 import os
 import secrets
-from contextlib import asynccontextmanager, suppress
+from contextlib import aclosing, asynccontextmanager, suppress
+from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 
 import httpx
 import psycopg
 from fastapi import Body, FastAPI, Query, Request
 from fastapi import Path as PathParam
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
-from backend import RANGES, Backend, err_text
+from backend import FINDINGS_FILTERS, RANGES, Backend, err_text
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("dashboard")
@@ -94,6 +99,41 @@ for exc in (httpx.HTTPError, psycopg.Error, OSError, RuntimeError, KeyError, asy
 
 
 Range = Query("7d", pattern="^(" + "|".join(RANGES) + ")$")
+VerdictFilter = Query("findings", pattern="^(" + "|".join(FINDINGS_FILTERS) + ")$")
+VerdictSearch = Query("", max_length=600)
+VerdictCursor = Query(None, pattern=r"^-?[0-9]{1,18}:[0-9]{1,19}$")
+CSV_COLUMNS = ("id", "judged_at", "label", "severity", "is_duplicate", "evidence_ref", "method", "path", "target",
+               "run_id", "identity", "tenant", "role", "intent", "status_code", "lab", "twin", "outcome", "gt_id", "trace_link")
+
+
+def csv_cell(value):
+    # Spreadsheet formula prefixes remain dangerous even in a quoted CSV field.
+    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))):
+        return "'" + value
+    if isinstance(value, bool):
+        return str(value).lower()
+    return value
+
+
+async def spool_verdict_csv(file, rows):
+    async with aclosing(rows):
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf)
+
+        async def flush():
+            await asyncio.to_thread(file.write, buf.getvalue().encode("utf-8"))
+            buf.seek(0)
+            buf.truncate()
+
+        writer.writerow(CSV_COLUMNS)
+        async for row in rows:
+            at = datetime.fromtimestamp(row["judged_at"], timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            writer.writerow(at if field == "judged_at" else csv_cell(row.get(field)) for field in CSV_COLUMNS)
+            if buf.tell() >= 65536:
+                await flush()
+        if buf.tell():
+            await flush()
+    file.seek(0)
 
 
 @app.get("/healthz")
@@ -122,8 +162,29 @@ async def flows(range: str = Range):  # noqa: A002
 
 
 @app.get("/api/findings")
-async def findings(range: str = Range):  # noqa: A002
-    return await backend.findings(range)
+async def findings(range: str = Range, filter: str = VerdictFilter, q: str = VerdictSearch,  # noqa: A002
+                   page: int = Query(1, ge=1), summary: bool = True,
+                   cursor: str | None = VerdictCursor, previous: bool = False):
+    return await backend.findings(range, filter, q, page, summary=summary, cursor=cursor, previous=previous)
+
+
+@app.get("/api/findings/export")
+async def export_findings(range: str = Range, filter: str = VerdictFilter, q: str = VerdictSearch):  # noqa: A002
+    # Fully release the DB cursor and snapshot before writing to a potentially slow client.
+    file = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
+    try:
+        await spool_verdict_csv(file, backend.export_findings(range, filter, q))
+    except BaseException:
+        file.close()
+        raise
+
+    def chunks():
+        with file:
+            while chunk := file.read(65536):
+                yield chunk
+
+    return StreamingResponse(chunks(), media_type="text/csv", background=BackgroundTask(file.close),
+                             headers={"Content-Disposition": f'attachment; filename="harness-verdicts-{range}.csv"'})
 
 
 @app.get("/api/eval")

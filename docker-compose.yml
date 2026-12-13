@@ -172,9 +172,11 @@ services:
       LAB_GROUND_TRUTH: /app/lab-ground-truth
       TAILNET_IP: ${TAILNET_IP:-127.0.0.1}
       DASHBOARD_BUDGET_24H_USD: ${DASHBOARD_BUDGET_24H_USD:-}
+      DASHBOARD_HEALTH_DB: /var/lib/seccy-dashboard/health.sqlite3
     volumes:
       - ./litellm.config.yaml:/app/litellm.config.yaml:ro
       - ./lab/ground-truth:/app/lab-ground-truth:ro
+      - dashboard_health:/var/lib/seccy-dashboard
     extra_hosts: ["host.docker.internal:host-gateway"]
 
 volumes:
@@ -184,3 +186,4 @@ volumes:
   clickhouse_logs:
   redis_data:
   minio_data:
+  dashboard_health:

@@ -6,20 +6,20 @@ The six views share a responsive light and dark theme, named page headings, and 
 
 ## Review findings
 
-The locations below point to the updated implementation. The baseline frontend was commit `3660627`.
+The locations below point to the current implementation. The baseline frontend was commit `3660627`. The measurements and synthetic snapshot describe the first dashboard refresh in commit `2477c42`.
 
 | Severity | Location | Failure scenario in the baseline | Change |
 | --- | --- | --- | --- |
-| High | [app.js:389](../dashboard/static/app.js#L389) | A Langfuse metrics failure left zero defaults in the response. An operator could read `$0` spend and zero errors as measured results. | Trends marks usage unavailable and keeps the independently sourced findings count visible. |
-| Medium | [app.js:495](../dashboard/static/app.js#L495) | Flows described every judge rejection as a false positive, even when there was no ground-truth determination. | The summary reports the observed rejection share. Eval retains its ground-truth-based false-positive counts. |
-| Medium | [app.js:1017](../dashboard/static/app.js#L1017) | A failed scheduled refresh removed the last usable data. A slow response could also build charts after the operator had changed the view. | Failed refreshes retain a matching snapshot and offer Retry. Superseded requests are cancelled and only the current response mounts charts. |
-| Medium | [app.js:602](../dashboard/static/app.js#L602) | A slow run request reopened the drawer after it was dismissed. The non-modal drawer also let keyboard focus move behind it. | Closing the native dialog cancels the request and restores focus. The dialog contains keyboard focus while open. |
+| High | [app.js:401](../dashboard/static/app.js#L401) | A Langfuse metrics failure left zero defaults in the response. An operator could read `$0` spend and zero errors as measured results. | Trends marks usage unavailable and keeps the independently sourced findings count visible. |
+| Medium | [app.js:514](../dashboard/static/app.js#L514) | Flows described every judge rejection as a false positive, even when there was no ground-truth determination. | The summary reports the observed rejection share. Eval retains its ground-truth-based false-positive counts. |
+| Medium | [app.js:1110](../dashboard/static/app.js#L1110) | A failed scheduled refresh removed the last usable data. A slow response could also build charts after the operator had changed the view. | Failed refreshes retain a matching snapshot and offer Retry. Superseded requests are cancelled and only the current response mounts charts. |
+| Medium | [app.js:627](../dashboard/static/app.js#L627) | A slow run request reopened the drawer after it was dismissed. The non-modal drawer also let keyboard focus move behind it. | Closing the native dialog cancels the request and restores focus. The dialog contains keyboard focus while open. |
 | Medium | [style.css:147](../dashboard/static/style.css#L147) | At 320 px, fixed minimum widths pushed controls or cards off-screen in Health, Flows, and Eval. Eval also overflowed at 390 px. | Cards and navigation reflow. Wide tables retain their own keyboard-scrollable viewport. |
 | Medium | [index.html:23](../dashboard/static/index.html#L23) | Tabs exposed selection state without a linked panel or arrow-key navigation. An operator also could not use Back to return to the previous dashboard view. | Tabs link to their panels and support arrow keys, Home, End, and Enter. View and range changes participate in browser history. |
 | Medium | [style.css:2](../dashboard/static/style.css#L2) | Light-theme labels and table text lost contrast in dense views, including the status descriptions on Health. | Shared foreground and surface colours cover both themes. Focus indicators and status text supplement colour. |
 | Medium | [charts.js:156](../dashboard/static/charts.js#L156) | A keyboard user could tab through 36 chart marks on the default Trends view before reaching later content. | Each populated trend chart takes one tab stop. Arrow keys explore its values and a Table control exposes the data in rows. |
-| Medium | [app.js:720](../dashboard/static/app.js#L720) | Selecting a Findings filter rebuilt the filter buttons and dropped focus. A search with zero matches still offered an export. | Filter buttons retain focus, report the matching result count, and disable empty export. |
-| Low | [app.js:268](../dashboard/static/app.js#L268) | A healthy service badge could dominate the first impression while a failed evidence check appeared among routine rows. | Separate summary tiles show service reachability and checks needing attention. The checks panel lists failures and warnings first. |
+| Medium | [app.js:755](../dashboard/static/app.js#L755) | Selecting a Findings filter rebuilt the filter buttons and dropped focus. A search with zero matches still offered an export. | Filter buttons retain focus, report the matching result count, and disable empty export. |
+| Low | [app.js:269](../dashboard/static/app.js#L269) | A healthy service badge could dominate the first impression while a failed evidence check appeared among routine rows. | Separate summary tiles show service reachability and checks needing attention. The checks panel lists failures and warnings first. |
 
 ## Before-and-after measurements
 
@@ -40,9 +40,23 @@ The same Chromium 157 browser and loopback synthetic API served both versions. T
 | Estimated gzip size | 29,679 B | 33,423 B |
 | Production frontend dependencies added | 0 | 0 |
 
-LCP had 29 baseline samples and 30 updated samples. These are single-pass loopback measurements. Tailnet performance and 75th-percentile Core Web Vitals require field data. Automated accessibility coverage is limited to the sampled views and rules. Manual screen-reader and cross-browser verification remain open. [Core Web Vitals](https://web.dev/articles/vitals)
+LCP had 29 baseline samples and 30 updated samples. These are single-pass loopback measurements. Tailnet performance and 75th-percentile Core Web Vitals require field data. Automated accessibility coverage is limited to the sampled views and rules. [Core Web Vitals](https://web.dev/articles/vitals)
 
 All 12 browser interaction checks passed. They covered the Health summary, tab keyboard controls and Back, all four ranges, failed refresh and initial-load retry, Findings filter focus, record-dialog focus and Escape, unavailable usage, chart arrows and the table alternative, delayed range responses, run deep links, and closing a run before its response arrived. Raw SQL and route-probe controls were inspected as UI. Browser requests during the sweep were limited to loopback GETs.
+
+## Cross-browser checks
+
+After the dashboard follow-ups, the [browser regression suite](../dashboard/browser_check.py) passed 90 view checks on macOS. Each engine loaded Health, Trends, Flows, Findings, Eval and the five Raw subviews at 320 px light, 390 px dark and 1440 px light. All views displayed their expected content without page-level horizontal overflow. The suite recorded no console errors or uncaught exceptions.
+
+| Headless engine | View checks | Desktop interactions |
+| --- | ---: | --- |
+| Chromium 159.0.8154.6 | 30/30 | Passed |
+| Firefox 159.0 | 30/30 | Passed |
+| WebKit 27.2 | 30/30 | Passed |
+
+Desktop checks covered keyboard navigation, browser history, all four ranges, chart controls, unavailable usage, retries with and without a saved snapshot, and cancellation of delayed range and run requests. Findings checks covered empty search, review filter focus, both paging directions, dialog focus and Escape, and reopening a run by URL. The filtered CSV contained all 57 pending GET verdicts exactly once, including the seven beyond the first page.
+
+The [local test instructions](../dashboard/README.md#browser-regression-checks) use synthetic data. These checks use desktop engines at different viewport widths. Manual screen-reader testing and physical device testing remain open. The axe and performance measurements above belong to the earlier Chromium audit.
 
 ## Synthetic dashboard snapshot
 
@@ -55,8 +69,8 @@ All 12 browser interaction checks passed. They covered the Health summary, tab k
 
 The demo values illustrate the interface. Selected time ranges are aligned to buckets and include the current partial bucket. Cost per 1,000 calls divides the selected window's spend by traced calls and is unavailable without usage data or a call denominator.
 
-## Recommended next work
+## Follow-up work
 
-1. **Persist service health history and add a compact incident timeline.** Record service degradation, recovery, and data-source outages on the same timeline. Today the 24-hour service history starts over when the dashboard restarts, which can erase the context for an outage just as an operator needs it. [backend.py:314](../dashboard/backend.py#L314)
-2. **Page large Findings result sets on the server.** The browser currently receives the range's verdicts and filters them locally. A long window with enough verdicts can produce a large response and a slow Show All action. Preserve the filtered count and export query when introducing pagination. [backend.py:987](../dashboard/backend.py#L987) · [app.js:174](../dashboard/static/app.js#L174)
-3. **Clarify metric aggregation in Trends.** The API selects the highest model p95 within a route when multiple models contribute. A slow, low-volume model can dominate that statistic. Label it as the highest model p95 or calculate the pooled percentile at the source. Add explicit window boundaries before comparing consecutive periods. [backend.py:871](../dashboard/backend.py#L871) · [app.js:384](../dashboard/static/app.js#L384)
+1. **Health** retains 24 hours of observations on a dedicated dashboard volume. The incident timeline includes service degradation and recovery and outages of the Langfuse and findings data sources. [History configuration](../dashboard/README.md#config)
+2. **Findings** queries and filters verdicts on the server in pages of 50. The UI shows the full matching count, and CSV export uses the active filter and search across all pages. [Dashboard views](../dashboard/README.md#what-it-tracks-and-why)
+3. **Trends** labels the highest model p95 for each route and shows the UTC bounds of the current data window. [Dashboard views](../dashboard/README.md#what-it-tracks-and-why)

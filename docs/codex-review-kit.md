@@ -1,5 +1,8 @@
 # Codex review kit for seccy
 
+The prompts below preserve the original audit baseline. Check their hypotheses
+against the current worktree and follow the repository's [AGENTS.md](../AGENTS.md).
+
 ## 0. Setup (once)
 
 ```bash

@@ -1,7 +1,9 @@
 """Exercise the review permissions on a disposable, Unix-socket-only Postgres."""
 
+import asyncio
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +28,7 @@ class ReviewPermissionsTests(unittest.TestCase):
             "HOME": str(root),
             "LC_ALL": "C",
         }
-        cls.command("initdb", "-D", str(data), "-U", "postgres", "-A", "trust", "--no-locale")
+        cls.command("initdb", "-D", str(data), "-U", "postgres", "-A", "trust", "--no-locale", "--encoding=UTF8")
         cls.addClassCleanup(cls.command, "pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop",
                             check=False)
         cls.command("pg_ctl", "-D", str(data), "-l", str(root / "postgres.log"), "-o",
@@ -164,6 +166,72 @@ class ReviewPermissionsTests(unittest.TestCase):
         row = self.sql(f"select label, reviewed_by from harness.verdicts where id={legacy}")
         self.assertEqual(row.stdout.strip(), "confirmed|")
         self.assertTrue(self.pending_verdict())
+
+    def test_dashboard_pages_and_exports_the_same_read_only_selection(self):
+        dashboard_dir = str(SCHEMA.parent.parent / "dashboard")
+        with patch.object(sys, "path", [dashboard_dir, *sys.path]):
+            from backend import Backend
+
+        lab_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (lab_dir / "fixture.yaml").write_text("target: {name: fixture}\nnegatives: [GET /synthetic]\n", encoding="utf-8")
+        self.sql("""
+            insert into harness.runs (id, target) values ('dashboard-fixture', 'fixture');
+            insert into harness.operations (run_id, method, path) values ('dashboard-fixture', 'GET', '/synthetic');
+            insert into harness.probes (op_id, intent)
+              select id, 'synthetic %_ match' from harness.operations where run_id = 'dashboard-fixture';
+            insert into harness.verdicts (probe_id, label, severity, evidence_ref)
+              select p.id, 'confirmed', 'high', 'synthetic.json'
+              from harness.probes p join harness.operations o on o.id = p.op_id
+              cross join generate_series(1, 5005) where o.run_id = 'dashboard-fixture';
+            insert into harness.verdicts (probe_id, judged_at)
+              select p.id, '2000-01-01 00:00:00+00' from harness.probes p
+              join harness.operations o on o.id = p.op_id where o.run_id = 'dashboard-fixture';
+        """)
+        self.addCleanup(self.sql, "delete from harness.runs where id = 'dashboard-fixture'")
+
+        async def check_dashboard():
+            backend = Backend()
+            try:
+                page = await backend.findings("7d", "fp", "FIXTURE-NEG-1", 101)
+                self.assertEqual((page["matched"], page["page"], page["pages"]), (5005, 101, 101))
+                self.assertEqual(page["counts"]["fp"], 5005)
+                self.assertEqual(page["severity"]["high"], 5005)
+                self.assertEqual(len(page["rows"]), 5)
+                self.assertTrue(all(row["outcome"] == "fp" for row in page["rows"]))
+                self.assertEqual((await backend.findings("7d", "fp", "%_", 101, summary=False))["rows"], page["rows"])
+                exported = [row async for row in backend.export_findings("7d", "fp", "fixture-neg-1")]
+                self.assertEqual(len(exported), 5005)
+                self.assertEqual([row["id"] for row in exported[-5:]], [row["id"] for row in page["rows"]])
+                self.assertNotIn("request_blob", exported[0])
+                pending = await backend.findings("24h", "review", "dashboard-fixture")
+                self.assertEqual(pending["matched"], 1)
+                self.assertEqual(pending["rows"][0]["judged_at"], 946684800)
+
+                first = await backend.findings("7d", "findings", "dashboard-fixture")
+                self.sql(f"delete from harness.verdicts where id = {first['rows'][0]['id']}")
+                next_page = await backend.findings("7d", "findings", "dashboard-fixture", 2, cursor=first["next"])
+                self.assertEqual(next_page["first"], 50)
+                self.assertEqual(next_page["rows"][0]["id"], exported[50]["id"])
+                back = await backend.findings("7d", "findings", "dashboard-fixture", cursor=next_page["previous"], previous=True)
+                self.assertEqual([row["id"] for row in back["rows"]], [row["id"] for row in first["rows"][1:]])
+
+                self.sql(f"update harness.verdicts set evidence_ref = E' \\t' where id = {exported[-1]['id']}")
+                legacy = await backend.findings("7d", "noevidence", "dashboard-fixture")
+                self.assertEqual(legacy["matched"], 1)
+                self.assertFalse(legacy["rows"][0]["finding"])
+                self.assertTrue((await backend._postgres())["harness"])
+                self.sql("revoke select on harness.exchanges from dashboard_ro")
+                try:
+                    self.assertFalse((await backend._postgres())["harness"])
+                finally:
+                    self.sql("grant select on harness.exchanges to dashboard_ro")
+            finally:
+                await backend.close()
+
+        settings = {**self.env, "DASHBOARD_DATABASE_URL": f"host={self.socket} dbname=postgres user=dashboard_ro",
+                    "LAB_GROUND_TRUTH": str(lab_dir)}
+        with patch.dict(os.environ, settings, clear=True):
+            asyncio.run(check_dashboard())
 
 
 if __name__ == "__main__":

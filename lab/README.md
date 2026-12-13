@@ -54,13 +54,17 @@ and a `scope`:
   authorization tester isn't designed to catch. Listed for completeness; a miss
   here is **not** counted against the harness.
 
-A run is scored by:
-- **Recall** = confirmed `authz` findings ÷ `authz` findings in the file.
-- **False positives** include hits on a flag-gated finding on VAmPI's secure
-  twin (`:5062`) and hits on endpoints in a file's `negatives:` list. Findings
-  marked `gated: false` can be present on both twins.
-- **Cost per confirmed bug** = Langfuse run spend ÷ confirmed findings (guide §8,
-  the number to drive down).
+Eval measures recall over distinct `authz` entries with matchable endpoints. On
+the secure twin, only entries marked `gated: false` contribute to recall.
+Eval counts only confirmed verdicts with evidence. Negative endpoints and gated
+findings on the secure twin contribute to false positives. The dashboard flags
+unmatched verdicts on the vulnerable twin for triage. Cost per confirmed bug
+divides the run's Langfuse spend by the distinct matched confirmed bugs.
+
+The orchestrator also produces a deterministic signal evaluation for completed
+runs. It uses finding IDs and its own ground-truth denominator. A signal on the
+secure twin for a gated finding counts as a false positive and removes that
+finding from signal recall. See the [orchestrator README](../orchestrator/README.md).
 
 The files name *where* a bug is and *which category* — never how to exploit it.
 Proof of a finding is the replayable request/response pair the harness captures

@@ -11,7 +11,11 @@ import random
 import time
 from collections import deque
 
-from backend import GRANULARITY, HARNESS_TABLES, HISTORY_SAMPLES, PIPELINE, POLL_SECONDS, Backend, clean, make_buckets, percentile
+from backend import (
+    FINDINGS_PAGE_SIZE, FINDINGS_SEARCH_FIELDS, GRANULARITY, HARNESS_TABLES, HISTORY_SAMPLES,
+    PIPELINE, POLL_SECONDS, Backend, clean, finding_key, findings_boundary, findings_navigation, findings_page,
+    findings_summary, has_evidence, make_buckets, percentile,
+)
 from lab import parse_endpoints
 
 TARGETS = [("juice-shop.lab", "lab"), ("crapi.lab", "lab"), ("vampi.lab", "lab"), ("vampi.lab", "lab"),
@@ -183,6 +187,11 @@ class DemoBackend(Backend):
                 ok = not (name == "ollama" and 6.0 < age_h < 6.4) and not (name == "langfuse" and 15.2 < age_h < 15.3)
                 h.append((t, ok, round(base * (1 + rnd.random() ** 3 * 3), 1)))
             self.history[name] = h
+            self.health_statuses[name].extend((at, "good" if ok else "critical") for at, ok, _ in h)
+        self.health_statuses["langfuse-data"].extend(
+            (at, "critical" if not ok or 2 < (now - at) / 3600 < 2.2 else "good")
+            for at, ok, _ in self.history["langfuse"]
+        )
 
     # ---- sources -------------------------------------------------------------
 
@@ -214,8 +223,7 @@ class DemoBackend(Backend):
             {"name": "redis", "ok": True, "ms": 1.1, "error": None, "detail": {"reply": "auth required (alive)"}},
             {"name": "minio", "ok": True, "ms": 3.0, "error": None, "detail": {"http": 200}},
         ]
-        for s in services:
-            self.history[s["name"]].append((now, s["ok"], s["ms"]))
+        await self._record_health(now, services)
         self.snapshot = {"at": now, "services": services,
                          "disk": {"total": 1_000_000_000_000, "used": 690_000_000_000, "free": 310_000_000_000, "free_pct": 31.0}}
 
@@ -278,9 +286,9 @@ class DemoBackend(Backend):
             "interesting": sum(1 for p in probes.values() if p["interesting"]),
             "judged": len({v["probe_id"] for v in verdicts}),
             "confirmed": len(conf),
-            "evidenced": sum(1 for v in conf if v["evidence_ref"]),
-            "unique_findings": sum(1 for v in conf if v["evidence_ref"] and not v["is_duplicate"]),
-            "confirmed_no_evidence": sum(1 for v in conf if not v["evidence_ref"]),
+            "evidenced": sum(1 for v in conf if has_evidence(v)),
+            "unique_findings": sum(1 for v in conf if finding_key(v)),
+            "confirmed_no_evidence": sum(1 for v in conf if not has_evidence(v)),
             "rejected": sum(1 for v in verdicts if v["label"] == "rejected"),
             "needs_review": sum(1 for v in verdicts if v["label"] == "needs_review"),
         }
@@ -294,11 +302,11 @@ class DemoBackend(Backend):
             ops = [o["id"] for o in self.ops if o["run_id"] == r["id"]]
             ops_set = set(ops)
             pr = {p["id"] for p in self.probes if p["op_id"] in ops_set}
-            f = sum(1 for v in self.verdicts if v["probe_id"] in pr and v["label"] == "confirmed" and v["evidence_ref"] and not v["is_duplicate"])
+            f = sum(1 for v in self.verdicts if v["probe_id"] in pr and finding_key(v))
             runs.append({**r, "operations": len(ops), "probes": len(pr), "findings": f})
         return {
             "available": True, "funnel": funnel,
-            "findings_ts": [v["judged_at"] for v in conf if v["evidence_ref"] and not v["is_duplicate"]],
+            "findings_ts": [v["judged_at"] for v in conf if finding_key(v)],
             "guardrails": {"by_kind": by_kind, "ts": [(g["ts"], g["kind"]) for g in guards],
                            "recent": [{"t": g["ts"], "kind": g["kind"], "host": g["host"], "detail": g["detail"], "run_id": g["run_id"]}
                                       for g in sorted(guards, key=lambda g: -g["ts"])[:25]]},
@@ -306,8 +314,8 @@ class DemoBackend(Backend):
             "runs": runs,
         }
 
-    async def verdict_rows(self, since: float | None = None, run_id: str | None = None,
-                           *, pending_only: bool = False) -> list[dict]:
+    def _verdict_rows(self, since: float | None = None, run_id: str | None = None,
+                      *, pending_only: bool = False) -> list[dict]:
         out = []
         for v in sorted(self.verdicts, key=lambda v: (v["judged_at"], v["id"]), reverse=not pending_only):
             p = self.probe_by_id[v["probe_id"]]
@@ -330,7 +338,65 @@ class DemoBackend(Backend):
                         "tenant": p["tenant"], "role": p["role"], "intent": p["intent"],
                         "status_code": e.get("status_code"), "request_blob": e.get("request_blob"),
                         "response_blob": e.get("response_blob")})
-        return out[:5000]
+        return out
+
+    async def verdict_rows(self, since: float | None = None, run_id: str | None = None,
+                           *, pending_only: bool = False) -> list[dict]:
+        return self._verdict_rows(since, run_id, pending_only=pending_only)[:5000]
+
+    def _matching_findings(self, rng: str, filter_by: str, query: str, *, summary: bool):
+        since = make_buckets(rng)[0][0]
+        review = filter_by == "review"
+        ranged = self._with_lab(self._verdict_rows(since)) if summary or not review else []
+        pending = self._with_lab(self._verdict_rows(pending_only=True)) if summary or review else []
+        filters = {
+            "findings": lambda row: row["finding"],
+            "review": lambda row: True,
+            "noevidence": lambda row: row["label"] == "confirmed" and not has_evidence(row),
+            "dups": lambda row: row["label"] == "confirmed" and row["is_duplicate"],
+            "fp": lambda row: row.get("outcome") == "fp",
+            "unmatched": lambda row: row.get("outcome") == "unmatched",
+            "all": lambda row: True,
+        }
+        predicate, search = filters[filter_by], query.strip().lower()
+        rows = [row for row in (pending if review else ranged) if predicate(row) and (
+            not search or any(search in str(row.get(field) or "")[:600].lower() for field in FINDINGS_SEARCH_FIELDS)
+        )]
+        stats = {}
+        if summary:
+            groups = [dict(row, count=1, findings=int(row["finding"]), noevidence=int(not has_evidence(row)),
+                           dups=int(row["is_duplicate"]), severity=(row["severity"] or "unrated").lower())
+                      for row in ranged if row["label"] == "confirmed"]
+            stats = findings_summary(groups, {"total": len(pending), "in_range": sum(r["judged_at"] >= since for r in pending)})
+        return rows, stats
+
+    async def findings(self, rng: str, filter_by: str = "findings", query: str = "", page: int = 1,
+                       *, summary: bool = True, cursor: str | None = None, previous: bool = False) -> dict:
+        rows, stats = self._matching_findings(rng, filter_by, query, summary=summary)
+        page, pages = findings_page(page, len(rows))
+        offset = (page - 1) * FINDINGS_PAGE_SIZE
+        stop = offset + FINDINGS_PAGE_SIZE
+        if cursor:
+            bound = findings_boundary(cursor)
+            edge = (round(bound["cursor_at"].timestamp() * 1_000_000), bound["cursor_id"])
+            keys = [(round(r["judged_at"] * 1_000_000), r["id"]) for r in rows]
+            ascending = filter_by == "review"
+            if previous:
+                end = sum(key < edge if ascending else key > edge for key in keys)
+                if end:
+                    offset, stop = max(0, end - FINDINGS_PAGE_SIZE), end
+            else:
+                start = sum(key <= edge if ascending else key >= edge for key in keys)
+                if start < len(rows):
+                    offset, stop = start, start + FINDINGS_PAGE_SIZE
+        selection = rows[offset:stop]
+        return {"available": True, "range": rng, "rows": selection, "matched": len(rows),
+                "page": page, "pages": pages, **findings_navigation(selection, len(rows), offset), **stats}
+
+    async def export_findings(self, rng: str, filter_by: str, query: str):
+        rows, _ = self._matching_findings(rng, filter_by, query, summary=False)
+        for row in rows:
+            yield row
 
     async def run_rows(self, since: float, limit: int) -> list[dict]:
         return (await self.harness(since, limit))["runs"]

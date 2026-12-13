@@ -65,6 +65,7 @@ const dfUTC = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric
 const dfw = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 const tf = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const fmtWhen = (t) => (t ? dtf.format(new Date(t * 1000)) : "—");
+const utcWindowTime = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC" });
 const fmtDur = (a, b) => {
   if (!a || !b) return "—";
   const d = b - a;
@@ -112,7 +113,7 @@ const badge = (status, text) => h("span", { class: "badge" }, statusIcon(status)
 const routeKey = (route, kind = "dot") => h("span", { class: "cell-key" }, h("span", { class: `key-${kind}`, style: { background: colorOf(route) } }), route);
 
 // ---------------------------------------------------------------- state
-const state = { tab: "health", range: "7d", raw: "generations", page: 1, table: null, collection: null, cache: {}, timer: null, sql: "" };
+const state = { tab: "health", range: "7d", raw: "generations", page: 1, table: null, collection: null, cache: {}, timer: null, sql: "", ffilter: "findings", fq: "", fpage: 1 };
 const VIEWS = {
   health: ["Stack health", "Service availability, stack checks and disk capacity."],
   trends: ["Usage trends", "Spend, volume, errors and latency across model routes."],
@@ -280,7 +281,7 @@ function renderHealth(d) {
       h("div", { class: "card-head" }, h("div", {}, h("h3", {}, meta.title), h("p", { class: "sub" }, meta.role)), h("div", { class: "actions" }, badge(sv.status))),
       h("div", { class: "metric-row" },
         h("div", { class: "metric" }, h("div", { class: "m-label" }, "Probe"), h("div", { class: "m-value num" }, sv.ok ? fmtMs(sv.ms) : "—")),
-        h("div", { class: "metric" }, h("div", { class: "m-label" }, "Uptime (since start, ≤24h)"), h("div", { class: "m-value num" }, fmtPct(sv.uptime, sv.uptime === 1 ? 0 : 2)))),
+        h("div", { class: "metric" }, h("div", { class: "m-label" }, "Observed uptime · 24h"), h("div", { class: "m-value num" }, fmtPct(sv.uptime, sv.uptime === 1 ? 0 : 2)))),
       strip,
       sv.reasons?.length ? h("ul", { class: "reasons" }, sv.reasons.map((r) => h("li", {}, statusIcon(sv.status), h("span", {}, r)))) : null,
       sv.ok ? kv(meta.kv(sv.detail || {})) : null);
@@ -360,11 +361,22 @@ function renderHealth(d) {
       spend == null ? "Langfuse data unavailable" : `${fmtInt(langfuse.gens_24h)} traced calls`),
     tile("Docker disk free", `${dk.free_pct.toFixed(0)}%`, `${fmtBytes(dk.free)} of ${fmtBytes(dk.total)}`, false, diskStatus));
 
+  const incidentNames = { "langfuse-data": "Langfuse metrics and traces", "postgres-data": "Findings database" };
+  const incidentLabels = { degraded: ["warning", "Degraded"], down: ["critical", "Unavailable"], recovered: ["good", "Recovered"] };
+  const timeline = card("Incident timeline", "Latest changes observed in the past 24 hours.",
+    d.history_storage === "unavailable" ? h("p", { class: "notice small" }, "History storage unavailable. Showing observations from memory.") : null,
+    d.incidents?.length ? h("ol", { class: "incident-list" }, d.incidents.map(({ at, name, state }) => {
+      const [tone, label] = incidentLabels[state];
+      return h("li", {}, badge(tone, label), h("span", {}, incidentNames[name] || SVC[name]?.title || name),
+        h("time", { datetime: new Date(at * 1000).toISOString(), class: "muted small" }, fmtWhen(at)));
+    })) : h("p", { class: "muted small" }, "No incidents observed."));
+
   return [
     summary,
     checks,
+    timeline,
     h("h2", { class: "section-title" }, "Services"),
-    h("p", { class: "lede small" }, "Probes run every 30 seconds. Uptime strips show 15-minute intervals and reset when the dashboard restarts."),
+    h("p", { class: "lede small" }, "Uptime strips show 15-minute intervals. Blank intervals have no observations."),
     h("div", { class: "grid g-auto" }, svcCards),
     pipeCards.length ? [h("h2", { class: "section-title" }, "Langfuse v4 pipeline"),
       h("p", { class: "lede small" }, "LiteLLM exports over OTLP to Langfuse; the worker drains Redis into ClickHouse and MinIO. If any of these stop, calls still succeed but spend and traces go dark."),
@@ -397,7 +409,7 @@ function renderTrends(d) {
     tile("Calls", usage(t.calls, fmtInt), usageHint("Traced generations")),
     tile("Tokens", usage(t.tokens, fmtInt), usageHint("Input + output")),
     tile("Error rate", usage(t.error_rate, (value) => fmtPct(value, 1)), usageHint(`${fmtInt(t.errors)} errored generations`)),
-    tile("Judge p95", usage(judgeP95, fmtMs), usageHint("Frontier verdict latency")),
+    tile("Judge model p95 max", usage(judgeP95, fmtMs), usageHint("Highest p95 among judge models")),
     tile("Findings", t.findings == null ? "—" : fmtInt(t.findings), d.harness ? "unique, evidenced" : "findings DB not set up"),
     tile("Cost per finding", usage(t.cost_per_finding, fmtUSD), usageHint("Spend ÷ unique evidenced findings")));
 
@@ -417,11 +429,15 @@ function renderTrends(d) {
 
   return [
     notices(d.notes),
+    h("p", { class: "lede small" }, "Window ",
+      h("time", { datetime: new Date(d.window.start * 1000).toISOString() }, utcWindowTime.format(d.window.start * 1000)),
+      " to ", h("time", { datetime: new Date(d.window.end * 1000).toISOString() }, utcWindowTime.format(d.window.end * 1000)),
+      " UTC, including the current partial bucket."),
     tiles,
     h("div", { class: "grid g2" },
       mk("cost", "Spend by route", "USD from Langfuse. Local routes are free; spend should sit on planner and judge.", fmtUSD),
       mk("calls", "Calls by route", "Glue should carry most of the volume.", fmtInt),
-      mk("p95", "p95 latency by route", "Per bucket, computed in ClickHouse.", fmtMs, "lines"),
+      mk("p95", "Highest model p95 by route", "Each bucket shows the highest p95 among the models on that route.", fmtMs, "lines"),
       mk("errors", "Errors by route", "Generations Langfuse marked ERROR: timeouts, 429s, provider faults.", fmtInt),
       mk("tokens", "Tokens by route", "Input + output.", fmtInt),
       findings),
@@ -675,77 +691,78 @@ async function openRun(id) {
 // ================================================================= FINDINGS
 
 const FILTERS = [
-  ["findings", "Findings", (r) => r.finding],
-  ["review", "Needs review", (r) => r.label === "needs_review"],
-  ["noevidence", "No evidence", (r) => r.label === "confirmed" && !r.evidence_ref],
-  ["dups", "Duplicates", (r) => r.label === "confirmed" && r.is_duplicate],
-  ["fp", "Lab false positives", (r) => r.outcome === "fp"],
-  ["unmatched", "Not in ground truth", (r) => r.outcome === "unmatched"],
-  ["all", "Everything", () => true],
+  ["findings", "Findings"],
+  ["review", "Needs review"],
+  ["noevidence", "No evidence"],
+  ["dups", "Duplicates"],
+  ["fp", "Lab false positives"],
+  ["unmatched", "Not in ground truth"],
+  ["all", "Everything"],
 ];
 
-const CSV_COLS = ["id", "judged_at", "label", "severity", "is_duplicate", "evidence_ref", "method", "path", "target", "run_id",
-  "identity", "tenant", "role", "intent", "status_code", "lab", "twin", "outcome", "gt_id", "trace_link"];
-function csv(rows, cols) {
-  const esc = (v) => {
-    let s = v == null ? "" : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // untrusted strings: don't let a spreadsheet run them as formulas
-    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  return [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\r\n");
-}
-function download(name, text, type) {
-  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
-  document.body.append(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+let findingsRequest;
+function findingsParams(range) {
+  return new URLSearchParams({ range, filter: state.ffilter, q: state.fq.trim(), page: state.fpage });
 }
 
-function renderFindings(d) {
+function renderFindings(d, loadedParams) {
   if (!d.available) return h("div", { class: "notice" }, statusIcon("unknown"), h("span", {}, d.error || "Findings DB unavailable."));
   const t = d.totals;
   const tiles = h("div", { class: "tiles" },
     tile("Findings", fmtInt(t.findings), `confirmed, evidenced, unique · ${RANGE_LABEL[d.range]}`, true),
-    tile("Needs review", fmtInt(t.needs_review) + (t.needs_review === 5000 ? "+" : ""), "Across all dates"),
+    tile("Needs review", nf.format(t.needs_review), "Across all dates"),
     tile("No evidence", fmtInt(t.no_evidence), t.no_evidence ? "blocked by the evidence gate" : "evidence gate clean"),
     tile("Duplicates", fmtInt(t.duplicates), "folded by Qdrant dedup"),
     tile("Lab false positives", fmtInt(t.lab_fp), "against ground truth"),
     tile("Not in ground truth", fmtInt(t.unmatched), "lab: novel or false"));
 
   const sevRows = SEV_ORDER.filter((k) => d.severity[k]).map((k) => ({ label: k, value: d.severity[k], color: SEV_COLOR[k] }));
-  const sevCard = card("Findings by severity", "As the judge rated them.", sevRows.length ? hbarList(sevRows) : h("p", { class: "muted small" }, "No findings in this range."));
+  const sevCard = card("Findings by severity", "Severity recorded at review.", sevRows.length ? hbarList(sevRows) : h("p", { class: "muted small" }, "No findings in this range."));
 
-  const byEp = new Map();
-  for (const r of d.rows.filter((x) => x.finding)) {
-    const k = `${r.method} ${r.path}`;
-    byEp.set(k, (byEp.get(k) || 0) + 1);
-  }
-  const epRows = [...byEp].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([label, value]) => ({ label, value }));
+  const epRows = d.endpoints;
   const epCard = card("Most-hit endpoints", "Findings per METHOD + path template.", epRows.length ? hbarList(epRows) : h("p", { class: "muted small" }, "No findings in this range."));
 
-  state.ffilter = state.ffilter || "findings";
   const holder = h("div", {});
-  const search = h("input", { type: "search", class: "search", placeholder: "Filter by verdict ID, endpoint, or run…", "aria-label": "Filter verdicts", value: state.fq || "" });
+  const search = h("input", { type: "search", class: "search", maxlength: 600, placeholder: "Filter by verdict ID, endpoint, or run…", "aria-label": "Filter verdicts", value: state.fq });
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Verdict filters" });
-  const resultCount = h("p", { class: "result-count small muted", role: "status" });
+  const resultCount = h("p", { class: "result-count small muted", role: "status", tabindex: -1 });
   const listTitle = h("h2", {}, "Verdicts");
   const listDescription = h("p", { class: "sub" });
-  const visible = () => {
-    const pred = (FILTERS.find((f) => f[0] === state.ffilter) || FILTERS[0])[2];
-    const q = (state.fq || "").toLowerCase().trim();
-    const source = state.ffilter === "review" ? d.pending_rows : d.rows;
-    return source.filter(pred).filter((r) => !q || [r.id, r.method, r.path, r.target, r.run_id, r.identity, r.tenant, r.role, r.intent, r.gt_id, r.severity].some((v) => v && String(v).toLowerCase().includes(q)));
-  };
-  const draw = () => {
+  let navigation = {};
+  const pageLabel = h("span", {});
+  const prev = h("button", { class: "btn", disabled: true, onclick: () => go(navigation.previous, true) }, "Previous");
+  const next = h("button", { class: "btn", disabled: true, onclick: () => go(navigation.next, false) }, "Next");
+  const pages = h("div", { class: "pager", hidden: true }, pageLabel, prev, next);
+  const exportBtn = h("button", { class: "btn", disabled: true, onclick: () => {
+    const params = findingsParams(d.range);
+    params.delete("page");
+    const link = h("a", { href: `/api/findings/export?${params}`, download: "" });
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } }, "Export CSV");
+  let searchTimer, pending = false;
+
+  function describe() {
     const review = state.ffilter === "review";
     for (const chip of chips.children) chip.setAttribute("aria-pressed", String(chip.dataset.filter === state.ffilter));
-    const rows = visible();
     listTitle.textContent = review ? "Review queue" : "Verdicts";
     listDescription.textContent = review
       ? "Oldest pending first, across all dates. Open a verdict to check its evidence and run."
       : "Newest first. Open a row for evidence and run details.";
-    resultCount.textContent = `${fmtInt(rows.length)} matching verdict${rows.length === 1 ? "" : "s"}`;
-    exportBtn.disabled = !rows.length;
+  }
+
+  function draw(data) {
+    const review = state.ffilter === "review";
+    const focusedPageControl = document.activeElement === prev || document.activeElement === next ? document.activeElement : null;
+    state.fpage = data.page;
+    navigation = data;
+    resultCount.textContent = `${nf.format(data.matched)} matching verdict${data.matched === 1 ? "" : "s"}`;
+    exportBtn.disabled = !data.matched;
+    pages.hidden = !data.previous && !data.next;
+    pageLabel.textContent = `${nf.format(data.first)}–${nf.format(data.last)} of ${nf.format(data.matched)}`;
+    prev.disabled = !data.previous;
+    next.disabled = !data.next;
     holder.replaceChildren(table([
       { label: review ? "Queued" : "Date", key: "judged_at", fmt: fmtWhen, cls: "nw" },
       { label: "Status", render: labelBadge },
@@ -758,22 +775,73 @@ function renderFindings(d) {
       { label: "Intent", key: "intent", cls: "clip", title: (r) => r.intent || "" },
       { label: "Ground truth", render: gtCell },
       { label: "", cls: "nw", render: (r) => linkTo(r.trace_link, "Trace ↗") || "—" },
-    ], rows, { onRow: openFinding, empty: "No verdicts match.", cap: 50 }));
-  };
-  chips.append(...FILTERS.map(([k, label, pred]) => {
-    const count = k === "review" ? t.needs_review : d.rows.filter(pred).length;
-    const capped = k === "review" && count === 5000;
-    return h("button", { class: "chip", "data-filter": k, onclick: () => { state.ffilter = k; draw(); } },
-      `${label} · ${fmtInt(count)}${capped ? "+" : ""}`);
-  }));
-  search.addEventListener("input", () => { state.fq = search.value; draw(); });
-  const exportBtn = h("button", { class: "btn", onclick: () => download(`harness-verdicts-${d.range}.csv`,
-    csv(visible().map((r) => ({ ...r, judged_at: r.judged_at ? new Date(r.judged_at * 1000).toISOString() : "" })), CSV_COLS), "text/csv") }, "Export CSV");
-  draw();
+    ], data.rows, { onRow: openFinding, empty: "No verdicts match." }));
+    if (focusedPageControl?.disabled) (pages.hidden ? resultCount : prev.disabled ? next : prev).focus();
+  }
+
+  function load(delay = 0, cursor = null, previous = false) {
+    findingsRequest?.abort();
+    clearTimeout(searchTimer);
+    const request = new AbortController();
+    findingsRequest = request;
+    const { signal } = request;
+    pending = true;
+    describe();
+    exportBtn.disabled = true;
+    resultCount.textContent = "Loading verdicts…";
+    holder.replaceChildren();
+    const params = findingsParams(d.range);
+    params.set("summary", "false");
+    if (cursor) {
+      params.set("cursor", cursor);
+      params.set("previous", previous);
+    }
+    searchTimer = setTimeout(async () => {
+      if (signal.aborted || !list.isConnected) return;
+      try {
+        const data = await api(`/api/findings?${params}`, { signal });
+        if (signal.aborted || !list.isConnected) return;
+        if (!data.available) throw new Error(data.error || "Findings DB unavailable.");
+        draw(data);
+      } catch (error) {
+        if (signal.aborted || !list.isConnected) return;
+        resultCount.textContent = "Verdicts unavailable.";
+        pages.hidden = true;
+        holder.replaceChildren(h("p", { class: "notice small" }, error.message,
+          h("button", { class: "btn", onclick: () => { resultCount.focus(); load(0, cursor, previous); } }, "Retry")));
+      } finally {
+        if (!signal.aborted) {
+          pending = false;
+          findingsRequest = null;
+        }
+      }
+    }, delay);
+  }
+
+  function go(cursor, previous) {
+    if (pending || !cursor) return;
+    state.fpage = Math.max(1, state.fpage + (previous ? -1 : 1));
+    load(0, cursor, previous);
+  }
+
+  chips.append(...FILTERS.map(([key, label]) => h("button", { class: "chip", "data-filter": key, onclick: () => {
+    if (key === state.ffilter) return;
+    state.ffilter = key;
+    state.fpage = 1;
+    load();
+  } }, `${label} · ${nf.format(d.counts[key])}`)));
+  search.addEventListener("input", () => {
+    state.fq = search.value;
+    state.fpage = 1;
+    load(200);
+  });
 
   const list = h("div", { class: "card" },
     h("div", { class: "card-head" }, h("div", {}, listTitle, listDescription), h("div", { class: "actions" }, exportBtn)),
-    h("div", { class: "toolbar" }, search), chips, resultCount, holder);
+    h("div", { class: "toolbar" }, search), chips, resultCount, holder, pages);
+  describe();
+  if (String(loadedParams) === String(findingsParams(d.range))) draw(d);
+  else queueMicrotask(() => { if (list.isConnected) load(); });
   return [tiles, h("div", { class: "stack" }, h("div", { class: "grid g2" }, sevCard, epCard), list)];
 }
 
@@ -1034,6 +1102,7 @@ function syncControls() {
 
 function resetPages() {
   state.page = 1;
+  state.fpage = 1;
   state.cursors = [null];
   state.qOffsets = [null];
 }
@@ -1045,12 +1114,17 @@ async function render({ background = false, focusRaw = false } = {}) {
   const { signal } = request;
   const { tab, range, raw, page, table, collection } = state;
   const section = $(`#tab-${tab}`);
+  const selection = tab === "findings" ? findingsParams(range) : null;
   const key = JSON.stringify(tab === "health" ? [tab] : tab === "raw" ? [tab, range, raw, page, table, collection] : [tab, range]);
   const previous = snapshots.get(section);
   const stale = previous?.key === key;
   const status = $("#updated");
   const loadState = $("#load-state");
   const restoreRawFocus = focusRaw && section.contains(document.activeElement);
+  if (tab !== "findings" || !stale) {
+    findingsRequest?.abort();
+    findingsRequest = null;
+  }
   syncControls();
   hideTip();
   loadState.replaceChildren();
@@ -1073,9 +1147,14 @@ async function render({ background = false, focusRaw = false } = {}) {
       signal.throwIfAborted();
       nodes = await renderRaw(get);
     } else {
-      const [data] = await Promise.all([get(tab === "health" ? "/api/health" : `/api/${tab}?range=${range}`), metadata]);
+      const path = tab === "health" ? "/api/health" : `/api/${tab}?${selection || `range=${range}`}`;
+      const [data] = await Promise.all([get(path), metadata]);
       signal.throwIfAborted();
-      nodes = RENDERERS[tab](data);
+      if (selection) {
+        findingsRequest?.abort();
+        findingsRequest = null;
+      }
+      nodes = RENDERERS[tab](data, selection);
       if (tab === "health") {
         at = data.at;
         updatePill(data);
@@ -1111,7 +1190,7 @@ function schedule() {
   state.timer = setInterval(() => {
     const interacting = document.activeElement?.closest(".tab");
     if (state.tab !== "raw" && document.visibilityState === "visible" && !interacting
-        && !$("#drawer").open && !viewRequest && $("#tooltip").hidden) {
+        && !$("#drawer").open && !viewRequest && !findingsRequest && $("#tooltip").hidden) {
       render({ background: true });
     }
   }, 30000);

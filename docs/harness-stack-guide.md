@@ -1,6 +1,8 @@
 # AI authorization-testing harness — cutting-edge stack & build guide
 
-**Scope:** a model-agnostic harness for **authorized** work only (bug-bounty scopes you're enrolled in, or client targets under a signed SoW). The scope allowlist, rate limiting and kill-switch below are not optional extras — in Australia there is no good-faith research defence, so the harness must refuse any host it wasn't explicitly authorized to touch.
+**Scope:** a model-agnostic harness for **authorized** work only (bug-bounty scopes you're enrolled in, or client targets under a signed SoW). The scope allowlist, rate limit and kill switch are required controls. The harness must refuse hosts outside the authorized scope.
+
+The stack descriptions and [architecture diagram](harness-architecture.svg) describe the design. Use the [root README](../README.md), [orchestrator README](../orchestrator/README.md), and [dashboard README](../dashboard/README.md) for the current implementation and its operating procedures.
 
 ---
 
@@ -45,7 +47,7 @@ Mesh both with **Tailscale** so they form one private network with no port-forwa
 | Artifact store | Local FS or **MinIO** | Raw req/resp blobs, screenshots |
 | Repro sandbox | Ephemeral **Docker** containers (optionally **gVisor**) | Isolated replay, torn down per run |
 | Observability | **Langfuse** (self-host, Docker) | Traces every loop; token + USD cost per run |
-| Mesh | **Tailscale** | Private network across the three laptops |
+| Mesh | **Tailscale** | Private network across the two laptops |
 
 ---
 
@@ -77,12 +79,9 @@ curl -fsSL https://get.docker.com | sh && sudo usermod -aG docker $USER
 curl -fsSL https://ollama.com/install.sh | sh            # CUDA build
 curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up
 
-# verify the GPU, then pull models and start services
+# verify the GPU, then pull models
 nvidia-smi
 ollama pull qwen3:8b && ollama pull bge-m3
-docker compose up -d                                     # litellm, qdrant, postgres, langfuse
-docker run -d --name juice -p 3001:3000 bkimminich/juice-shop
-# + crAPI, VAmPI, and your own apps with planted authz bugs
 ```
 
 - **GPU check:** `ollama run qwen3:8b` should load on the 2060; a CPU fallback means the CUDA-on-WSL driver is missing.
@@ -123,27 +122,7 @@ nvidia-smi && docker ps && tailscale status
 ```
 Keep the repo, models and container volumes inside the Linux filesystem (`~/…`), never under `/mnt/c` — the cross-OS path is slow. Adjust `memory`/`processors` to your actual RAM and cores (cap WSL2 at roughly two-thirds, leaving Windows the rest).
 
-`docker-compose.yml` (services box):
-```yaml
-services:
-  litellm:
-    image: ghcr.io/berriai/litellm:main-latest
-    command: ["--config", "/app/config.yaml", "--port", "4000"]
-    volumes: ["./litellm.config.yaml:/app/config.yaml"]
-    ports: ["4000:4000"]
-    env_file: .env            # OPENROUTER_API_KEY, ANTHROPIC_API_KEY, etc.
-  qdrant:
-    image: qdrant/qdrant:latest
-    ports: ["6333:6333"]
-  postgres:
-    image: postgres:17
-    environment: { POSTGRES_PASSWORD: change-me }
-    ports: ["5432:5432"]
-  langfuse:
-    image: langfuse/langfuse:latest
-    ports: ["3000:3000"]
-    environment: { DATABASE_URL: postgresql://postgres:change-me@postgres:5432/langfuse }
-```
+Use the checked-in [Compose configuration](../docker-compose.yml) with the [2060 setup instructions](../README.md#2060-services-setup-wsl2). Published services bind to the configured tailnet IP and default to loopback. The [lab README](../lab/README.md) covers the separate lab configuration.
 
 ### 4.2 M1 — orchestrator + local reasoning
 ```bash
@@ -250,5 +229,5 @@ verdicts(probe_id, label, severity, is_duplicate, evidence_ref)
 - [ ] Tailscale mesh up; services reachable only over the tailnet
 - [ ] Langfuse showing token + USD per run
 - [ ] Repro sandbox runs in an isolated VM/distro (second WSL2 distro on Windows, or gVisor on Linux) that never receives the target tokens (which stay on the M1) or the LiteLLM keys
-- [ ] Harness refuses an out-of-scope host in a dry run
+- [ ] Offline safety rehearsal verifies that scope denials and stop signals prevent dispatch. See the [orchestrator README](../orchestrator/README.md#offline-safety-rehearsal).
 - [ ] Beats a bare `Strix` baseline on your planted-bug lab before you point it at anything real
