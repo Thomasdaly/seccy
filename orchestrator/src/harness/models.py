@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from .config import Config
+from .engagement import require_model_use
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -64,7 +65,10 @@ class Usage:
 
 
 class Models:
-    def __init__(self, cfg: Config, run_id: str):
+    def __init__(self, cfg: Config, run_id: str, program: str):
+        # Refuse before any client exists: no prompt, embedding or trace leaves
+        # for a non-lab program unless its engagement record permits model use.
+        require_model_use(program)
         self.cfg = cfg
         self.run_id = run_id
         self.usage = Usage()

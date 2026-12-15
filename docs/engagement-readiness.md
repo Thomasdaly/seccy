@@ -69,6 +69,12 @@ data_handling: Artifacts stay on the M1 and are deleted 30 days after the report
 disclosure_channel: Platform report form
 ```
 
+**Model use.** Add `model_data_permitted: true` only when the program explicitly
+permits sending its data to models, embeddings or Qdrant. Without it, the
+runner refuses to build the model client or Qdrant dedup for that program. The
+private lab is exempt. Any other value (`false`, `yes`, quoted `'true'`) is
+refused. The field is optional, and the startup check does not require it.
+
 Use plain `true` for each attestation and a positive decimal number for the
 rate. Dates use `YYYY-MM-DD`. The expiry date is inclusive, using the
 runner's local calendar at startup. This is a startup check, so a policy

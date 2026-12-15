@@ -33,7 +33,9 @@ _TEXT_FIELDS = ("program", "platform", "policy_url", "data_handling", "disclosur
 _DATES = ("enrolled_on", "reviewed_on", "expires_on")
 _PERMISSIONS = ("automation_permitted", "test_accounts_owned")
 _SCOPE_FIELDS = ("scope", "out_of_scope")
-_FIELDS = {*_TEXT_FIELDS, *_DATES, *_PERMISSIONS, *_SCOPE_FIELDS, "max_rps"}
+# Optional. Absent means no model, embedding or Qdrant use for a non-lab program.
+MODEL_PERMISSION = "model_data_permitted"
+_FIELDS = {*_TEXT_FIELDS, *_DATES, *_PERMISSIONS, *_SCOPE_FIELDS, "max_rps", MODEL_PERMISSION}
 
 
 class EngagementRefused(Exception):
@@ -57,7 +59,7 @@ class _RecordLoader(yaml.SafeLoader):
                 raise EngagementRefused("engagement record: unknown or duplicate field")
             name = key.value
             seen.add(name)
-            if name in _PERMISSIONS:
+            if name in _PERMISSIONS or name == MODEL_PERMISSION:
                 if not isinstance(value, yaml.ScalarNode) or value.value != "true" or value.style is not None:
                     raise EngagementRefused(f"engagement record: {name} must be true")
             if name == "max_rps":
@@ -173,3 +175,32 @@ def check(program: str, scope_allowlist: list[str], rate_limit_rps: float,
     if any(entry.rsplit(":", 1)[0] == LAB_HOST for entry in in_scope):
         raise EngagementRefused("do not mix lab hosts with an external engagement")
     return record
+
+
+def model_use_permitted(program: str, *, environ: dict | None = None, today: dt.date | None = None) -> bool:
+    """True for the private lab, or a valid unexpired record that sets model_data_permitted: true."""
+    if program == LAB_PROGRAM:
+        return True
+    environ = os.environ if environ is None else environ
+    path = environ.get(ENV_VAR)
+    if not path:
+        return False
+    try:
+        record = load_record(path)
+        if record.get("program") != program or record.get(MODEL_PERMISSION) is not True:
+            return False
+        today = today or dt.date.today()
+        return _date(record, "expires_on") >= today
+    except EngagementRefused:
+        return False
+
+
+def require_model_use(program: str, *, environ: dict | None = None, today: dt.date | None = None) -> None:
+    """Refuse model, embedding and Qdrant use for program data unless the record permits it.
+
+    The message names no program, scope or record content.
+    """
+    if not model_use_permitted(program, environ=environ, today=today):
+        raise EngagementRefused(
+            "model, embedding and vector-store use needs an engagement record that sets "
+            f"{MODEL_PERMISSION}: true; see docs/engagement-readiness.md")

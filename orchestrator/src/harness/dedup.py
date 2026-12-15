@@ -12,6 +12,8 @@ import math
 
 import httpx
 
+from .engagement import require_model_use
+
 COLLECTION = "harness_findings"
 
 
@@ -23,11 +25,14 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 class Dedup:
-    def __init__(self, threshold: float, qdrant_url: str | None = None):
+    def __init__(self, threshold: float, qdrant_url: str | None = None, *, program: str):
         self.threshold = threshold
         self.qdrant_url = qdrant_url.rstrip("/") if qdrant_url else None
         self._seen: list[tuple[list[float], str]] = []
         self._dim: int | None = None
+        # Vectors derived from observations leave the process only for Qdrant.
+        if self.qdrant_url:
+            require_model_use(program)
         if self.qdrant_url:
             self._ensure_collection()
 
