@@ -19,7 +19,8 @@ checks because it only reads the vendored specification.
 ## Before writing the record
 
 Confirm each item against the program's current policy page. Re-check it
-whenever the policy changes or the record expires.
+whenever the policy changes or the record expires. Unverified candidates are
+listed in [candidate programs](candidate-programs.md).
 
 1. **Enrollment.** You have joined the program on its platform, or you hold a
    signed statement of work. Private invitations count only after you accept them.
