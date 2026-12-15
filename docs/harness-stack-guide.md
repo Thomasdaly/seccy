@@ -23,7 +23,7 @@ the revision checked.
 | Machine | Current responsibility | Boundary |
 |---|---|---|
 | M1, macOS | Python 3.13 runner, private artifacts, offline tests | The runner performs HTTP I/O. A separate local process decodes a single response. |
-| RTX 2060, WSL2 | Docker services, Ollama and the optional private lab | The lab has separate configuration. A credential-isolated reproduction environment has yet to be verified. |
+| RTX 2060, WSL2 | Docker services, Ollama and the optional private lab | The lab has separate configuration. A temporary gVisor guest passed a [synthetic isolation check](reproduction-isolation.md). No permanent runtime was installed. |
 
 ## 3. The stack
 
@@ -149,7 +149,7 @@ does not establish a cost for a particular database run.
 | Pacing | The local rate limit and shared database policy both apply. The shared policy serialises participating live runners using the same database. |
 | Stop | Local stop signals and the shared stop prevent further dispatch at checked boundaries. An in-flight request may complete. The [runner notes](../orchestrator/README.md#run-records) describe the race at the last check. |
 | Privacy | Artifacts retain selected metadata and redacted values. Keep private artifacts, logs, credentials, dashboard exports and session links out of public reports and version control. |
-| Isolation | The macOS decoder receives the current response, which can itself contain secrets. The offline check covers decoder file and network restrictions. |
+| Isolation | The macOS decoder receives the current response, which can itself contain secrets. Its file and network checks are separate from the fixed [2060 guest trials](reproduction-isolation.md). Neither check establishes end-to-end isolation for live work. |
 
 ## 8. Evaluation and data handling
 
@@ -176,8 +176,9 @@ separate lab and unrelated host services.
 - [x] **Usage accounting.** Calls, tokens and cost reconciled with step totals for five Langfuse sessions. One database run matched one free call with 142 tokens. Another lacked a trace. Four paid sessions had no corresponding run in the checked window.
 - [x] **Offline safety rehearsal.** [CI run 49109369312](https://github.com/Thomasdaly/seccy/actions/runs/49109369312) passed the [mock rehearsal](../orchestrator/tests/test_safety_rehearsal.py), decoder checks and disposable database permission tests.
 - [x] **Dashboard persistence.** The replacement container recovered two batches of health history and continued recording all nine services. [Deployment notes](../dashboard/README.md#deployment-and-verification)
-- [ ] **Reproduction isolation.** No independent verification of a separate environment without target credentials or service keys is recorded. A check on 14 December 2026 found only the `Ubuntu` WSL2 distro on the 2060 and no gVisor (`runsc`) runtime. Adding either needs Windows administrator or sudo access.
-- [ ] **Lab comparison.** No reviewed, like-for-like result against the proposed bare Strix baseline is recorded. It needs attended runs against the live lab, which agents are not allowed to start ([AGENTS.md](../AGENTS.md)).
+- [x] **Synthetic isolation.** On 14 December 2026 the [rootless gVisor check](reproduction-isolation.md) passed twice on the 2060 and refused a synthetic environment leak between trials. The temporary runtime was removed.
+- [ ] **General reproduction isolation.** The default backend failed to start a guest. The tested backend lacks upstream support. The independent check accepts only a fixed synthetic workload. A supported environment and verification of the full reproduction workflow remain open.
+- [ ] **Lab comparison.** The [human review worksheet](lab-baseline.md) records the evidence gap and validates paired summaries. No eligible comparison with bare Strix was found. The required attended lab runs cannot be started by agents ([AGENTS.md](../AGENTS.md)).
 
 ### Separate follow-ups
 

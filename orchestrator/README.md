@@ -13,8 +13,10 @@ adapter. See the [project checklist](../docs/harness-stack-guide.md#9-first-run-
 - [x] The [engagement check](../docs/engagement-readiness.md) validates scope,
   rate and any required record before database or HTTP access. The CLI checks
   that both lab endpoints are allowed even when a record is valid.
-- [ ] Isolation for reproducing evidence remains unverified. The macOS decoder
-  sandbox covers response parsing only. HTTP requests originate in the runner.
+- [x] An independent [synthetic isolation check](../docs/reproduction-isolation.md)
+  passed on the 2060, including refusal of an injected test variable.
+- [ ] General reproduction isolation remains unverified. The guest test is
+  separate from the macOS decoder. HTTP requests originate in the runner.
 
 ## Run records
 

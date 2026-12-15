@@ -17,7 +17,9 @@ for what each check proves and what remains open.
 - [x] The [dashboard](dashboard/README.md) retained health history across container replacement. Run details distinguish missing usage from measured zero cost.
 - [x] [Accessibility checks](docs/dashboard-frontend-audit.md#cross-browser-checks) covered 90 browser views, simulated touch and an Orca keyboard walkthrough.
 - [ ] Physical Android verification is deferred.
-- [ ] A separate, credential-isolated reproduction environment and a controlled lab baseline comparison remain unverified.
+- [x] Two [synthetic isolation trials](docs/reproduction-isolation.md) passed on the 2060. A third guest correctly refused a synthetic environment leak.
+- [ ] General reproduction isolation remains open. The tested gVisor backend is unsupported upstream.
+- [ ] A [matched lab comparison](docs/lab-baseline.md) still needs two human-reviewed records.
 - [x] The [engagement check](docs/engagement-readiness.md) validates the configured scope, rate and any required operator record before connecting. The CLI still supports only the two VAmPI lab endpoints.
 
 **Deployment note.** GitHub still defaults to `master`. Use `main` for this

@@ -6,7 +6,7 @@
         <mxCell id="1" parent="0"/>
 
         <mxCell id="title" value="Seccy · private lab and review workflow" style="text;html=1;fontSize=20;fontStyle=1;align=left;verticalAlign=middle;fontColor=#1f2a3a;" vertex="1" parent="1"><mxGeometry x="20" y="12" width="1100" height="30" as="geometry"/></mxCell>
-        <mxCell id="sub" value="14 December 2026 · VAmPI lab runner · named human decisions · external testing and independent reproduction remain unverified" style="text;html=1;fontSize=12;align=left;fontColor=#5b6b86;" vertex="1" parent="1"><mxGeometry x="20" y="44" width="1180" height="20" as="geometry"/></mxCell>
+        <mxCell id="sub" value="14 December 2026 · VAmPI lab only · named human decisions · human-reviewed comparison pending" style="text;html=1;fontSize=12;align=left;fontColor=#5b6b86;" vertex="1" parent="1"><mxGeometry x="20" y="44" width="1180" height="20" as="geometry"/></mxCell>
 
         <!-- Groups (background) -->
         <mxCell id="g1" value="CONTROL PLANE" style="rounded=1;html=1;fillColor=#eef2f7;strokeColor=#c3ccd9;verticalAlign=top;align=left;spacingLeft=14;spacingTop=6;fontSize=11;fontStyle=1;fontColor=#5b6b86;" vertex="1" parent="1"><mxGeometry x="20" y="72" width="1200" height="96" as="geometry"/></mxCell>
@@ -37,7 +37,7 @@
         <mxCell id="vec" value="&lt;b&gt;Review archive&lt;/b&gt;&lt;br&gt;Qdrant · optional&lt;br&gt;Derived identifiers" style="rounded=1;html=1;fillColor=#ffffff;strokeColor=#9aa5b5;fontSize=11;" vertex="1" parent="1"><mxGeometry x="40" y="512" width="219" height="96" as="geometry"/></mxCell>
         <mxCell id="fdb" value="&lt;b&gt;Findings DB&lt;/b&gt;&lt;br&gt;Postgres" style="rounded=1;html=1;fillColor=#ffffff;strokeColor=#9aa5b5;fontSize=11;" vertex="1" parent="1"><mxGeometry x="275" y="512" width="219" height="96" as="geometry"/></mxCell>
         <mxCell id="art" value="&lt;b&gt;Artifact Store&lt;/b&gt;&lt;br&gt;Private redacted records" style="rounded=1;html=1;fillColor=#ffffff;strokeColor=#9aa5b5;fontSize=11;" vertex="1" parent="1"><mxGeometry x="510" y="512" width="219" height="96" as="geometry"/></mxCell>
-        <mxCell id="sbx" value="&lt;b&gt;Reproduction isolation&lt;/b&gt;&lt;br&gt;Separate environment&lt;br&gt;&lt;b&gt;Unverified&lt;/b&gt;" style="rounded=1;html=1;fillColor=#fdf0e9;strokeColor=#d98b5b;fontSize=11;" vertex="1" parent="1"><mxGeometry x="745" y="512" width="219" height="96" as="geometry"/></mxCell>
+        <mxCell id="sbx" value="&lt;b&gt;Reproduction isolation&lt;/b&gt;&lt;br&gt;Synthetic trials passed&lt;br&gt;&lt;b&gt;Full workflow unverified&lt;/b&gt;" style="rounded=1;html=1;fillColor=#fdf0e9;strokeColor=#d98b5b;fontSize=11;" vertex="1" parent="1"><mxGeometry x="745" y="512" width="219" height="96" as="geometry"/></mxCell>
         <mxCell id="lf" value="&lt;b&gt;Langfuse&lt;/b&gt;&lt;br&gt;Calls · tokens · spend" style="rounded=1;html=1;fillColor=#ffffff;strokeColor=#9aa5b5;fontSize=11;" vertex="1" parent="1"><mxGeometry x="980" y="512" width="219" height="96" as="geometry"/></mxCell>
 
         <!-- Targets -->

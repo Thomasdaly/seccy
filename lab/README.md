@@ -10,8 +10,9 @@ can classify records for both fixtures. The runner supports VAmPI only.
 - [x] [Offline tests](../orchestrator/tests/test_scoring.py) exercise deterministic
   scoring. [Dashboard tests](../db/test_review_permissions.py) cover the review
   queue and run totals using disposable PostgreSQL data.
-- [ ] A comparable, reviewed baseline with documented results is still missing.
-  See the [project checklist](../docs/harness-stack-guide.md#9-first-run-checklist).
+- [ ] A matched, human-reviewed comparison with bare Strix is still missing.
+  The [review worksheet](../docs/lab-baseline.md) covers evidence, fixture
+  matching and an offline consistency check for the two summaries.
 
 Lab results are practice data. They establish no claim against a third party.
 

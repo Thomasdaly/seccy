@@ -1,6 +1,6 @@
 <svg viewBox="0 0 1240 900" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
   <title>Seccy private lab and review workflow</title>
-  <desc>The Python runner records redacted lab evidence for human review. Model routes are separate. Reproduction isolation remains unverified.</desc>
+  <desc>The Python runner records redacted lab evidence for human review. Model routes are separate. Synthetic isolation trials passed. General reproduction remains unverified.</desc>
   <defs>
     <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#5b6b86"/>
@@ -8,7 +8,7 @@
   </defs>
   <rect x="0" y="0" width="1240" height="900" fill="#ffffff"/>
   <text x="20" y="34" font-size="20" font-weight="700" fill="#1f2a3a">Seccy · private lab and review workflow</text>
-  <text x="20" y="56" font-size="12" fill="#5b6b86">14 December 2026 · VAmPI lab runner · named human decisions · external testing and independent reproduction remain unverified</text>
+  <text x="20" y="56" font-size="12" fill="#5b6b86">14 December 2026 · VAmPI lab only · named human decisions · human-reviewed comparison pending</text>
 
   <!-- G1 Control plane -->
   <rect x="20" y="72" width="1200" height="96" rx="10" fill="#eef2f7" stroke="#c3ccd9"/>
@@ -81,8 +81,8 @@
     <text x="619" y="567" font-size="11" font-weight="400" fill="#5b6b86">Private redacted records</text>
     <rect x="745" y="512" width="219" height="96" rx="8" fill="#fdf0e9" stroke="#d98b5b"/>
     <text x="854" y="548">Reproduction isolation</text>
-    <text x="854" y="567" font-size="11" font-weight="400" fill="#6e4328">Separate environment</text>
-    <text x="854" y="584" font-size="11" font-weight="700" fill="#b5652f">Unverified</text>
+    <text x="854" y="567" font-size="11" font-weight="400" fill="#6e4328">Synthetic trials passed</text>
+    <text x="854" y="584" font-size="11" font-weight="700" fill="#914315">Full workflow unverified</text>
     <rect x="980" y="512" width="219" height="96" rx="8" fill="#ffffff" stroke="#9aa5b5"/>
     <text x="1089" y="548">Langfuse</text>
     <text x="1089" y="567" font-size="11" font-weight="400" fill="#5b6b86">Calls · tokens · spend</text>
